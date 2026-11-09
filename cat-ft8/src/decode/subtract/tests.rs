@@ -370,6 +370,102 @@ fn a_sample_out_of_the_limit_anywhere_is_taken_as_the_front_end_takes_it() {
     assert_eq!(checked, 2 * 6 * 3 - 3);
 }
 
+/// The decoder's carried check ([`subtract_unreported`]'s `within`): over
+/// a run of subtractions on one buffer, each takes its input as
+/// [`subtract`], which checks the whole audio, does (the same residual,
+/// bit for bit, after each call), and a check carried as true holds of the
+/// whole audio. The runs: audio within the limit throughout; a sample out
+/// of it outside every waveform (never written); one inside the first
+/// waveform (written within the limit, found so by the next call's whole
+/// check); and a sample at the limit where a strong signal is near its
+/// negative peak, which the subtraction writes beyond the limit (the
+/// carried check turns false there, and the next call takes the input):
+/// early in the waveform, and as the last usable sample of audio cut short
+/// late in it (the end of the samples written), the second also with
+/// `skip` past the waveform's start (the samples written start at `skip`).
+#[test]
+fn the_carried_input_check_takes_the_input_as_the_whole_check() {
+    let config = SubtractConfig::DEFAULT;
+    let first = decode_near(1_234.5, 0.31);
+    let second = Decode {
+        payload: pack("K1ABC W9XYZ RR73", &mut NoHashes).unwrap(),
+        freq_hz: 1_251.0,
+        dt: 0.05,
+        ..Decode::EMPTY
+    };
+    let decodes = [first, second, first];
+    let start = Placement::slot(1_234.5, 0.31).unwrap().start as usize;
+    let inside = start + 3 * T + 700;
+    // A strong signal (peak 60 000, within the limit) and a sample at the
+    // limit where it is below −50 000.
+    let mut strong = noisy_slot();
+    add_signal(&mut strong, &symbols_of(MESSAGE), 1_234.5, 0.31, 60_000.0);
+    let low = (start + 2 * T..start + 70 * T)
+        .find(|&j| strong[j] < -50_000.0)
+        .unwrap();
+    // The same late in the waveform, the audio cut short after it.
+    let last = (start + 60 * T..start + 75 * T)
+        .rev()
+        .find(|&j| strong[j] < -50_000.0)
+        .unwrap();
+    let mut cut = strong[..=last].to_vec();
+    cut[last] = INPUT_LIMIT;
+    strong[low] = INPUT_LIMIT;
+    let mut out_of_limit = Vec::new();
+    for (case, (mut audio, skip)) in [
+        (noisy_slot(), 0),
+        (noisy_slot(), 4_000),
+        (noisy_slot(), 0),
+        (noisy_slot(), 0),
+        (strong, 0),
+        (cut.clone(), 0),
+        (cut, start + 5 * T),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        match case {
+            2 => audio[SLOT_SAMPLES - 1] = f32::NAN,
+            3 => audio[inside] = f32::INFINITY,
+            _ => {}
+        }
+        let mut whole = audio.clone();
+        let mut scratch = nan_scratch(SCRATCH_BYTES);
+        let mut within = false;
+        for (k, d) in decodes.iter().enumerate() {
+            let carried = within;
+            subtract_unreported(&mut audio, d, skip, &config, &mut scratch, &mut within).unwrap();
+            sub(&mut whole, d, skip, &config).unwrap();
+            assert!(
+                audio
+                    .iter()
+                    .zip(&whole)
+                    .all(|(x, y)| x.to_bits() == y.to_bits()),
+                "case {case} call {k}"
+            );
+            let all = within_limit(&audio[skip..]);
+            // True only where it holds; and exact after a call that found
+            // the audio within the limit (here, every call after the first
+            // whose check was carried).
+            assert!(!within || all, "case {case} call {k}");
+            if carried {
+                assert_eq!(within, all, "case {case} call {k}");
+            }
+            out_of_limit.push(!all);
+        }
+    }
+    let at = |case: usize| &out_of_limit[3 * case..3 * case + 3];
+    assert_eq!(at(0), [false; 3]);
+    assert_eq!(at(1), [false; 3]);
+    assert_eq!(at(2), [true; 3]);
+    assert_eq!(at(3), [false; 3]);
+    // The strong signal's first subtraction wrote a sample beyond the limit.
+    assert!(at(4)[0], "{:?}", at(4));
+    assert!(at(5)[0], "{:?}", at(5));
+    assert!(at(6)[0], "{:?}", at(6));
+    assert_eq!(out_of_limit.len(), 3 * 7);
+}
+
 #[test]
 fn a_clipped_signal_is_mostly_removed() {
     // A strong signal (peak 0.1) clipped at ±0.06 by the receiver, with
@@ -615,6 +711,7 @@ fn held_and_rerun_references_give_identical_results() {
                 let mut want = None;
                 for hold in [HELD, 0, 1_000, 2_500] {
                     let mut a = slot[..cut].to_vec();
+                    let in_limit = usable_within_limit(&a, skip);
                     let r = run(
                         &mut a,
                         &d,
@@ -623,6 +720,7 @@ fn held_and_rerun_references_give_identical_results() {
                         Fixed::default(),
                         hold,
                         true,
+                        in_limit,
                         &mut scratch,
                     )
                     .unwrap();
@@ -630,6 +728,7 @@ fn held_and_rerun_references_give_identical_results() {
                     assert_eq!(*want.get_or_insert(h), h, "{f} {dt} {seg} {skip} {hold}");
                     // Unreported: the same residual and placement, bit for bit.
                     let mut b = slot[..cut].to_vec();
+                    let in_limit = usable_within_limit(&b, skip);
                     let q = run(
                         &mut b,
                         &d,
@@ -638,6 +737,7 @@ fn held_and_rerun_references_give_identical_results() {
                         Fixed::default(),
                         hold,
                         false,
+                        in_limit,
                         &mut scratch,
                     )
                     .unwrap();
@@ -877,7 +977,9 @@ fn anchored_to_the_unheld_subtraction() {
         got.push(h);
         // The decoder's unreported subtraction leaves the same residual.
         let mut b = slot[..cut].to_vec();
-        subtract_unreported(&mut b, &d, skip, &config, &mut nan_scratch(SCRATCH_BYTES)).unwrap();
+        let mut within = false;
+        let mut scratch = nan_scratch(SCRATCH_BYTES);
+        subtract_unreported(&mut b, &d, skip, &config, &mut scratch, &mut within).unwrap();
         assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()));
         if h != want {
             fails.push((f, dt, seg, drift, skip, cut));

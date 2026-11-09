@@ -72,7 +72,9 @@
 //! what the next pass would see, less the signal. The usable audio is
 //! checked once a call: where every sample is finite and within the limit,
 //! as a slot's audio almost always is, taking a sample so is the identity,
-//! and the loops that read the audio leave it out.
+//! and the loops that read the audio leave it out. (The decoder's further
+//! passes carry the check from one subtraction to the next and check only
+//! the samples each one writes, with the same outcome.)
 //!
 //! All arithmetic is `f32` `+ − × ÷`, comparisons, integer phase and the
 //! crate's polynomial helpers, in a fixed order, so the result is
@@ -318,6 +320,7 @@ pub fn subtract(
     config: &SubtractConfig,
     scratch: &mut [u8],
 ) -> Result<Subtraction, Error> {
+    let in_limit = usable_within_limit(audio, skip);
     run(
         audio,
         decode,
@@ -326,6 +329,7 @@ pub fn subtract(
         Fixed::default(),
         HELD,
         true,
+        in_limit,
         scratch,
     )
 }
@@ -335,14 +339,26 @@ pub fn subtract(
 /// [`Subtraction::energy`], [`Subtraction::residue`] and
 /// [`Subtraction::residue_noise`] (the decoder's further passes use only
 /// the residual).
+///
+/// `within` carries the input's check ([`within_limit`]) from one call to
+/// the next on the same audio: true if every usable sample is known to be
+/// within the limit, as the last call left it; false if that is not known,
+/// and this call checks them all. On return it is true only if every
+/// usable sample is within the limit: the call found them so and the
+/// samples it wrote are too (it changes no other sample). So a run of
+/// calls on audio changed only by them checks the whole audio once, and
+/// then the samples each call writes, and every call takes the input as
+/// [`subtract`], which checks the whole audio each time, would.
 pub(crate) fn subtract_unreported(
     audio: &mut [f32],
     decode: &Decode,
     skip: usize,
     config: &SubtractConfig,
     scratch: &mut [u8],
+    within: &mut bool,
 ) -> Result<(), Error> {
-    run(
+    let in_limit = *within || usable_within_limit(audio, skip);
+    let out = run(
         audio,
         decode,
         skip,
@@ -350,9 +366,34 @@ pub(crate) fn subtract_unreported(
         Fixed::default(),
         HELD,
         false,
+        in_limit,
         scratch,
-    )
-    .map(|_| ())
+    );
+    // The samples it wrote checked; an error leaves the audio as it was.
+    *within = in_limit
+        && match &out {
+            Ok(o) => within_limit(&audio[written(o, skip)]),
+            Err(_) => true,
+        };
+    debug_assert!(!*within || usable_within_limit(audio, skip));
+    out.map(|_| ())
+}
+
+/// Whether every usable sample, `audio[skip..]`, is within the input's
+/// limit ([`within_limit`]); true if there is none.
+fn usable_within_limit(audio: &[f32], skip: usize) -> bool {
+    within_limit(&audio[skip.min(audio.len())..])
+}
+
+/// The slot samples a subtraction that returned `out` wrote: from the
+/// waveform's first usable sample, [`Subtraction::samples`] of them
+/// (`run` writes every usable sample of the waveform or none).
+fn written(out: &Subtraction, skip: usize) -> core::ops::Range<usize> {
+    if out.samples == 0 {
+        return 0..0;
+    }
+    let first = out.start.max(skip as i64) as usize;
+    first..first + out.samples
 }
 
 /// Estimates to impose instead of measuring them (measurement only).
@@ -377,7 +418,10 @@ pub fn subtract_fixed(
     fixed: Fixed,
     scratch: &mut [u8],
 ) -> Result<Subtraction, Error> {
-    run(audio, decode, skip, config, fixed, HELD, true, scratch)
+    let in_limit = usable_within_limit(audio, skip);
+    run(
+        audio, decode, skip, config, fixed, HELD, true, in_limit, scratch,
+    )
 }
 
 /// The usable audio: slot samples `lo..hi`.
@@ -1100,6 +1144,9 @@ impl Sums {
 
 /// The subtraction; with `report` false, the energy and residue sums of
 /// the report are not taken (they are 0) and nothing else changes.
+/// `in_limit`: whether every usable sample is within the input's limit
+/// ([`usable_within_limit`]), as the caller found or knows it. Each sample
+/// is read before this call writes it, so it holds for every read.
 #[allow(clippy::too_many_arguments)]
 fn run(
     audio: &mut [f32],
@@ -1109,6 +1156,7 @@ fn run(
     fixed: Fixed,
     hold: usize,
     report: bool,
+    in_limit: bool,
     held: &mut [u8],
 ) -> Result<Subtraction, Error> {
     config.validate()?;
@@ -1137,11 +1185,9 @@ fn run(
         return Ok(out);
     }
 
-    // Every usable sample within the input's limit: then `input`, the
-    // identity on them, is left out of the loops that read the audio. Each
-    // sample is read before this call writes it, so the check holds for
-    // every read.
-    let in_limit = within_limit(&audio[skip..]);
+    // Every usable sample within the input's limit (`in_limit`): then
+    // `input`, the identity on them, is left out of the loops that read the
+    // audio.
 
     // 1. Fine time. A start error within an eighth of a symbol keeps the
     // signal's tone changes out of the symbols' middle halves, so the
@@ -1325,6 +1371,9 @@ fn run(
             },
         );
     }
+    // Every usable sample of the waveform, `lo..end`, is written once
+    // (`written`).
+    debug_assert_eq!(r.changed, end - lo);
     out.samples = r.changed;
     if report {
         r.finish_segment();

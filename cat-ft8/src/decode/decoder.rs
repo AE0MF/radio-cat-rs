@@ -1091,6 +1091,11 @@ impl<'a> Decoder<'a> {
         };
         // The list entries of the last pass run.
         let mut begin = 0;
+        // Whether the audio is known to be within the input's limit,
+        // carried from one subtraction to the next (`subtract_unreported`):
+        // only the subtractions change it, so after the first whole check
+        // each call checks only the samples the one before it wrote.
+        let mut within = false;
         for pass in 2..=self.config.passes {
             let len = list.len();
             let need = len - begin;
@@ -1130,7 +1135,8 @@ impl<'a> Decoder<'a> {
                 // waveform, and the settings were checked in `new`, so
                 // this does not fail; if it did, the audio would be left
                 // as it was and the failure counted.
-                let r = subtract_unreported(audio, &list.entries[i], skip, &config, levels);
+                let d = &list.entries[i];
+                let r = subtract_unreported(audio, d, skip, &config, levels, &mut within);
                 debug_assert!(r.is_ok(), "subtracting entry {i}: {r:?}");
                 if r.is_ok() {
                     subtracted += 1;
