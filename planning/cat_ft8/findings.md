@@ -19056,9 +19056,11 @@ one program at a time on core 3, medians of 4; 16 runs, every run 0x0
 throughout, 2 400 MHz in every sample, no under-voltage event, none void.
 The host slot (the sum of its stages) 73.705 → 73.455 ms (−0.34%), the
 subtraction 33.320 → 33.065 ms (−0.77%), the host with one pass and its
-stages unchanged (16.360 ms); the small slot 9.650 → 9.635 ms (−0.16%),
-all of it in the feed (5.510 → 5.490 ms), a code layout effect: the front
-end is unchanged.
+stages unchanged (16.360 ms), the small slot unchanged (9.650 → 9.655
+and 9.650 → 9.635 ms in its two runs a cycle, the feed 5.51 ms in both).
+The run times the branch as a whole: on the A76 `FOLDED` is false, so it
+shows that the branch costs the A76 nothing, not a gain of any one
+commit.
 
 - **The input check carried.** On the M33 host image `within_limit` took
   28.8 M instructions on s0086 before it, 25.3 M after (the rest is the
@@ -19081,7 +19083,8 @@ end is unchanged.
   kept candidates.
 - **The correction in the reference's loop.** On the M33 the subtraction
   takes 4.0% fewer instructions than e1aa358's and the slot 2.1% fewer.
-  The lane form for the hosts was measured on the A76 and not kept: the
+  The lane form for the hosts was measured on the A76 on the round's
+  first build of this change (not measured again) and not kept: the
   correction's 64-bit lanes inside the reference's loop of 16 samples took
   that loop from 101 to 145 instructions, more than the 40 the
   correction's pass takes for 16 samples, and the subtraction was 1.05%
@@ -19091,7 +19094,11 @@ end is unchanged.
   into it a lane at a time, and only the flat run (a quarter of the
   samples) has a vector loop to take them. On the hosts the pass now runs
   inside `reference_corrected`, per stretch of the ring rather than once a
-  block (the same phases), which the A76 run above times.
+  block (the same phases). The compiler inlines more of it there:
+  AArch64's `.text` is 768 B larger than e1aa358's (the table), with
+  `subtract::run` 2 667 → 2 760 and its blocks 991 → 1 076 instructions
+  against the round's first build of this change, and x86-64's alike.
+  The A76 run above shows no cost from it.
 - **The small image's stack.** Its high water fell with 9cd1c97, the host
   image's did not. The deepest point is in `sync::add_row_pair` in every
   build. In 035028f's small image `subtract::run` was inlined into the
@@ -19118,15 +19125,20 @@ end is unchanged.
 - Cortex-M33: the multi-pass residuals on s0086 and s0407 byte-identical
   to 042e82a's for every commit, and 9cd1c97's 14 decode images (7 slots
   × small and host) byte-identical to 035028f's. The decode list's raw
-  bytes were allowed to differ after the round's first M33 comparison
-  showed the layout change (an entry is 32 B, was 40 B); levels, decoded
-  text and residuals were held equal. From beed9c0 on, every image's
+  bytes are allowed to differ (an entry is 32 B, was 40 B): a rule set
+  when the round's first build of these changes showed the layout change
+  in its M33 comparison, and stated before any build of these commits;
+  levels, decoded text and residuals are held equal. From beed9c0 on, every image's
   levels bytes are identical and its decoded text equal to 035028f's own
   build's (16 of 16 for each commit); a forced difference in the levels,
   the text or a residual fails the comparison.
 - Encoder: the 45 cases byte-identical to 70be604's for every commit; no
   fused multiply-add in any M33 image built.
-- Local CI 19/19 on every commit.
+- Local CI 19/19 on every commit; beed9c0's on a second run, its first
+  having failed one timing test of another crate under load
+  (`cat-signal-audio`'s slow consumer). The A76 identity and the CI of
+  beed9c0, e1aa358 and d516215 finished after the first commit of this
+  section; they are recorded here as checked.
 
 ### Not built
 
