@@ -18977,3 +18977,168 @@ change the M33's code).
   and are timed in neither form.
 - The ring of quarters on the hosts (it needs a first stage with lanes
   that reads the quarters).
+
+## The input check carried between subtractions, the payload in three words, the candidate lists sized to the configuration and the correction in the reference's loop without a vector unit (O37, bit-identical, 2026-11-08)
+
+Base: 035028f (the code of O35). The round took six items from a memory
+and time profile of 035028f and built four, one change a commit, in this
+order:
+
+- 9cd1c97, the input check carried between subtractions. Each subtraction
+  checked every usable sample of the slot (`within_limit`) before it ran,
+  though only the subtractions change the audio between passes. The
+  decoder's further passes now carry the check's outcome from one
+  subtraction to the next (`subtract_unreported`): after a call that found
+  the audio within the limit, only the samples it wrote are checked. `run`
+  takes the outcome as a flag; `subtract` and `subtract_fixed` check the
+  whole usable audio each call. A test runs subtractions against the whole
+  check after every call, with a sample the subtraction writes beyond the
+  limit early in the waveform, as the last usable sample of audio cut
+  short, and the same with `skip` past the waveform's start; a check of
+  only the first half of the samples written, or of the samples from the
+  waveform's start rather than from `skip`, fails it.
+- beed9c0, the payload in three words. `Payload` held its 77 bits in a
+  `u128`, whose alignment (16 B on the 64-bit hosts, 8 B on a Cortex-M)
+  padded a `Decode` to 48 B (40 B). The bits are three `u32` words, least
+  significant first, and a `Decode` is 32 B on every target (asserted at
+  compile time). `from_bits` and `bits` take and give the `u128`; `Debug`
+  and `Hash` read the bits as one `u128`, as the derived ones did. The
+  public `Payload`'s size and alignment on the 64-bit hosts go from 16 and
+  16 bytes to 12 and 4. ADR 0024 amended.
+- e1aa358, the candidate lists sized to the configuration. `cat-ft8-decode`
+  and the link check hold as many candidates as the configuration keeps
+  (`candidate_capacity`: 100 for `HOST`, 75 for `SMALL`), not the
+  recommended 200. ADR 0024 amended.
+- d516215, the correction in the reference's loop without a vector unit.
+  The subtraction added the frequency correction's phases to the
+  generator's in a pass of their own (`Correction::apply`: a load, the
+  correction's step and a store a sample) before the reference took them.
+  Where the per-target forms take the side of the targets without a vector
+  unit (`FOLDED`, which is `SCALAR_FORMS` and so the group of one), the
+  reference adds each sample's correction as it takes the phase, and the
+  pass is gone. One function, `reference_corrected`, takes the reference
+  with the correction, folded or after the pass, at the subtraction's
+  three sites, and the group-one tests run the folded form end to end on a
+  host. Integer addition modulo 2³² is associative, so the phases and
+  every output are the same. `Correction::apply` keeps only its lane form;
+  its one-at-a-time form was reached by no build. The codegen check's
+  Cortex-M33 ceilings move with it: the reference's loop from 31 to 37
+  instructions a sample (the correction's adds in it), and the
+  subtraction's blocks' carry adds from 24 to 27 (the correction's 64-bit
+  phase and step in the reference's loops). The correction in lanes on
+  the M33 has 36 carry adds and a method of `Correction` out of line, and
+  fails both.
+
+Every decode, record and residual is unchanged; the profile's memory
+fields change only as stated before the runs (Identity, below). Not
+built: the front end's window read from the slot and the candidate
+scratch in the FFT area (below).
+
+### Results
+
+| measure | 035028f | 9cd1c97 | beed9c0 | e1aa358 | d516215 |
+|---|---|---|---|---|---|
+| M33 s0086 host slot (setup excluded) | 1 310 507 225 | −0.27% | −0.24% | −0.24% | −2.38% |
+| M33 s0086 subtraction (37 calls) | 703 118 743 | −0.51% | −0.51% | −0.51% | −4.49% |
+| M33 s0407 host slot / subtraction | 1 307 233 654 / 701 567 413 | −0.28% / −0.51% | −0.24% / −0.51% | −0.24% / −0.51% | −2.38% / −4.49% |
+| M33 s0086 / s0407 small slot | 115 598 630 / 111 349 378 | 0.00% / 0.00% | +0.18% / +0.24% | +0.18% / +0.24% | +0.18% / +0.24% |
+| M33 stack high water small, host (B) | 10 384, 10 276 | 5 632, 10 284 | 5 504, 10 156 | 5 504, 10 156 | 5 504, 10 164 |
+| M33 static RAM small, host (B) | 202 284, 230 700 | the same | 201 772, 229 676 | 200 772, 228 876 | 200 772, 228 876 |
+| M33 flash (text) small, host (B) | 114 314, 115 450 | 114 910, 115 646 | 114 578, 115 342 | 114 578, 115 342 | 114 674, 115 410 |
+| `peak_bytes` host / one pass / small | 945 088 / 225 088 / 204 352 | the same | 943 040 / 223 040 / 203 328 | 942 240 / 222 240 / 202 328 | the same as e1aa358 |
+| x86-64 `cat-ft8-decode` .text / .rodata | 472 278 / 106 696 | 472 598 / 106 696 | 472 790 / 106 640 | 473 174 / 106 640 | 474 518 / 106 640 |
+| AArch64 `cat-ft8-decode` .text / .rodata | 403 448 / 99 024 | 403 704 / 99 024 | 403 896 / 98 992 | 404 088 / 98 992 | 404 856 / 98 992 |
+
+The M33 counts are emulated instructions of the staged images (built with
+`--cfg cat_ft8_minmaxnm`). The Cortex-A76 timed d516215 against 035028f:
+slotcost host / host with one pass and small, 4 alternated cycles (ABBA),
+one program at a time on core 3, medians of 4; 16 runs, every run 0x0
+throughout, 2 400 MHz in every sample, no under-voltage event, none void.
+The host slot (the sum of its stages) 73.705 → 73.455 ms (−0.34%), the
+subtraction 33.320 → 33.065 ms (−0.77%), the host with one pass and its
+stages unchanged (16.360 ms); the small slot 9.650 → 9.635 ms (−0.16%),
+all of it in the feed (5.510 → 5.490 ms), a code layout effect: the front
+end is unchanged.
+
+- **The input check carried.** On the M33 host image `within_limit` took
+  28.8 M instructions on s0086 before it, 25.3 M after (the rest is the
+  front end's check of each block fed). Kept for the M33.
+- **The payload in three words.** The decode lists: host 6 144 → 4 096 B,
+  small on the hosts 3 072 → 2 048 B, Cortex-M33 2 560 → 2 048 B. Neither
+  the A76 nor x86-64 showed a change in the round's runs. The M33 small
+  image's slot cost is the SNR stage's noise histogram, inlined into
+  `Decoder::pass`, which reloads a static's address (`movw`, `movt`) in its
+  loop, two instructions a sample that the earlier image kept in a
+  register: the register allocator's choice for the whole inlined pass
+  with the list's new layout, not the payload's code (its reads are not in
+  the loop). Kept: on the small target RAM is the binding limit (static
+  RAM within the 256 KiB map less its 16 KiB stack budget), every byte of
+  the list is per decode, and the cost is a register choice in one loop,
+  not work the change adds. The histogram's loop is a candidate for a
+  code-generation check of its own.
+- **The candidate lists sized.** `candidates_bytes` 1 600 → 800 B (host)
+  and 600 B (small). No time change: the buffer is not read beyond the
+  kept candidates.
+- **The correction in the reference's loop.** On the M33 the subtraction
+  takes 4.0% fewer instructions than e1aa358's and the slot 2.1% fewer.
+  The lane form for the hosts was measured on the A76 and not kept: the
+  correction's 64-bit lanes inside the reference's loop of 16 samples took
+  that loop from 101 to 145 instructions, more than the 40 the
+  correction's pass takes for 16 samples, and the subtraction was 1.05%
+  slower (4 alternated cycles against 035028f). A fold into the
+  generator's own runs was not built: on the A76 the overlap runs' running
+  sum is scalar, so the correction's vector lanes would have to be moved
+  into it a lane at a time, and only the flat run (a quarter of the
+  samples) has a vector loop to take them. On the hosts the pass now runs
+  inside `reference_corrected`, per stretch of the ring rather than once a
+  block (the same phases), which the A76 run above times.
+- **The small image's stack.** Its high water fell with 9cd1c97, the host
+  image's did not. The deepest point is in `sync::add_row_pair` in every
+  build. In 035028f's small image `subtract::run` was inlined into the
+  check program's `decode_a_slot`, whose frame was live through the whole
+  decode, the sync search's deepest call included; with the larger
+  `subtract_unreported` the compiler keeps `run` out of line, entered only
+  by a subtraction, which the small configuration (one pass) never runs.
+  A change of the deepest path's frames, not of the measurement; an image
+  that subtracts needs what it did (the host image).
+
+### Identity
+
+- x86-64: the 73 800 records of every commit equal to 035028f's, and the
+  95 491 lines of the 800 WAVs × 3 configurations × 3 modes equal but for
+  the profile fields stated before the runs: from beed9c0
+  `decode_list_bytes` (host and host with one pass, small) and
+  `peak_bytes`, from e1aa358 `candidates_bytes`, to the values in the
+  table. 9cd1c97 is strictly equal. A forced difference (a decode line, a
+  memory field beyond its allowance, a record) fails the comparators.
+- Cortex-A76: d516215's own binaries' records and WAV lines strictly equal
+  to x86-64's (24 600 records a configuration, 95 491 lines, 0 differ);
+  the run 0x0 throughout, 2 400 MHz in every sample, no under-voltage
+  event.
+- Cortex-M33: the multi-pass residuals on s0086 and s0407 byte-identical
+  to 042e82a's for every commit, and 9cd1c97's 14 decode images (7 slots
+  × small and host) byte-identical to 035028f's. The decode list's raw
+  bytes were allowed to differ after the round's first M33 comparison
+  showed the layout change (an entry is 32 B, was 40 B); levels, decoded
+  text and residuals were held equal. From beed9c0 on, every image's
+  levels bytes are identical and its decoded text equal to 035028f's own
+  build's (16 of 16 for each commit); a forced difference in the levels,
+  the text or a residual fails the comparison.
+- Encoder: the 45 cases byte-identical to 70be604's for every commit; no
+  fused multiply-add in any M33 image built.
+- Local CI 19/19 on every commit.
+
+### Not built
+
+- The front end's window read from the caller's slot rather than copied
+  (15 360 B). It is not the same data in general: the samples before
+  `skip` are not zero by contract, the window holds clamped and sanitised
+  values, and a residual can hold samples beyond the limit (9cd1c97's test
+  writes one), so a window would still be needed for those slots. And the
+  window is in the caller's `FrontEnd`, so no byte is saved without a
+  split of that public type and of `Decoder::new`.
+- The candidate scratch in the FFT area while candidates run (5 488 B).
+  `decode_candidate` takes `&self` and a scratch per thread; the scratch in
+  the decoder's own FFT cells would need a second, single-thread entry
+  point and the scratch's types laid over `f32` cells, which needs
+  `unsafe` or a rewrite of the scratch as cell views.
