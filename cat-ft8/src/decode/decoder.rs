@@ -428,6 +428,9 @@ pub struct Decode {
     pub rounds: u8,
 }
 
+// No padding on any target: the payload's words are 4-byte aligned.
+const _: () = assert!(core::mem::size_of::<Decode>() == 32);
+
 impl Decode {
     /// Placeholder contents for storage (for example a `static` array).
     pub const EMPTY: Decode = Decode {

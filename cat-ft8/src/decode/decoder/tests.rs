@@ -806,7 +806,9 @@ fn memory_per_item_is_bounded() {
         size_of::<Candidate>(),
         size_of::<Decoder<'static>>()
     );
-    assert!(size_of::<Decode>() <= 48);
+    // The payload's three words: 4-byte alignment on every target, no
+    // padding (with a `u128` 48 B on the 64-bit hosts, 40 B on a Cortex-M).
+    assert_eq!(size_of::<Decode>(), 32);
     // Exact on 64-bit hosts (findings O28; the belief propagation's one
     // array of 1 024 cells adds 688 B), so a change in either direction
     // shows; a ceiling elsewhere.

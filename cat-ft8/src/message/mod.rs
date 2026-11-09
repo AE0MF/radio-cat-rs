@@ -89,17 +89,28 @@ const PAYLOAD_MASK: u128 = (1u128 << 77) - 1;
 
 /// A 77-bit message payload. Bit 0 (first transmitted) is the most
 /// significant of the 77; `i3` is the last three bits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct Payload(u128);
+///
+/// Stored as three 32-bit words, least significant first, rather than a
+/// `u128`: the words' alignment is 4 bytes, so a [`Decode`](crate::decode::Decode)
+/// in a list takes 32 bytes rather than the 48 (40 on the Cortex-M33) a
+/// `u128`'s 16-byte (8-byte) alignment pads it to. `Debug` and `Hash`
+/// read the 77 bits as one `u128`, as they did when it was the field.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub struct Payload([u32; 3]);
 
 impl Payload {
     /// All 77 bits zero (a placeholder for empty storage).
-    pub(crate) const ZERO: Payload = Payload(0);
+    pub(crate) const ZERO: Payload = Payload([0; 3]);
+
+    /// The payload of 77 bits held in the low end of `bits` (none above).
+    const fn of(bits: u128) -> Payload {
+        Payload([bits as u32, (bits >> 32) as u32, (bits >> 64) as u32])
+    }
 
     /// A payload from its 77 bits held in the low end of `bits`; `None` if
     /// any higher bit is set.
     pub fn from_bits(bits: u128) -> Option<Self> {
-        (bits & !PAYLOAD_MASK == 0).then_some(Payload(bits))
+        (bits & !PAYLOAD_MASK == 0).then_some(Payload::of(bits))
     }
 
     /// A payload from a string of 77 `0`/`1` characters.
@@ -116,23 +127,24 @@ impl Payload {
                     _ => return None,
                 };
         }
-        Some(Payload(v))
+        Some(Payload::of(v))
     }
 
     /// The 77 bits, in the low end.
     pub fn bits(&self) -> u128 {
-        self.0
+        let [a, b, c] = self.0;
+        u128::from(a) | u128::from(b) << 32 | u128::from(c) << 64
     }
 
     /// Bit `i` (0 = first), as 0 or 1. Panics if `i >= 77`.
     pub fn bit(&self, i: usize) -> u8 {
         assert!(i < 77, "payload bit index out of range");
-        ((self.0 >> (76 - i)) & 1) as u8
+        ((self.bits() >> (76 - i)) & 1) as u8
     }
 
     /// The payload as 10 bytes, MSB first; the last 3 bits are zero.
     pub fn to_bytes(&self) -> [u8; 10] {
-        let v = self.0 << 3;
+        let v = self.bits() << 3;
         let mut out = [0u8; 10];
         for (i, b) in out.iter_mut().enumerate() {
             *b = (v >> (72 - 8 * i)) as u8;
@@ -142,17 +154,31 @@ impl Payload {
 
     /// The message type number `i3` (last 3 bits).
     pub fn i3(&self) -> u8 {
-        (self.0 & 7) as u8
+        (self.0[0] & 7) as u8
     }
 
     /// The subtype `n3` (meaningful when `i3 == 0`).
     pub fn n3(&self) -> u8 {
-        ((self.0 >> 3) & 7) as u8
+        ((self.0[0] >> 3) & 7) as u8
     }
 
     /// The message type.
     pub fn message_type(&self) -> MessageType {
         MessageType::from_i3_n3(self.i3(), self.n3())
+    }
+}
+
+/// As the `u128` field printed: `Payload(` the 77 bits `)`.
+impl fmt::Debug for Payload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Payload").field(&self.bits()).finish()
+    }
+}
+
+/// As the `u128` field hashed.
+impl core::hash::Hash for Payload {
+    fn hash<H: core::hash::Hasher>(&self, state: &mut H) {
+        self.bits().hash(state);
     }
 }
 
@@ -247,7 +273,7 @@ impl Bits {
     }
     fn finish(self) -> Payload {
         debug_assert_eq!(self.1, 77);
-        Payload(self.0)
+        Payload::of(self.0)
     }
 }
 
@@ -256,7 +282,7 @@ struct Reader(u128, u32);
 
 impl Reader {
     fn new(p: &Payload) -> Self {
-        Reader(p.0, 77)
+        Reader(p.bits(), 77)
     }
     fn take(&mut self, width: u32) -> u128 {
         self.1 -= width;
