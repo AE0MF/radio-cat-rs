@@ -256,6 +256,9 @@ pub(crate) const VECTOR: bool = cfg!(any(target_arch = "x86_64", target_arch = "
 /// round that added the fork; that round's findings give the numbers.
 ///
 /// - the subtraction's reference layout, a group of one (`GROUP`): vector;
+/// - the subtraction's frequency correction added in the reference's loop
+///   (`FOLDED`), not in a pass before it: the hosts keep the pass, whose
+///   lanes the compiler vectorises (findings O37);
 /// - the time search's sums one lane at a time (`correlation`): vector;
 /// - the phases' quarter turns by `f32` selects (`cos_sin_turns_times`):
 ///   vector;

@@ -1283,8 +1283,6 @@ fn run(
                         fused = false;
                     }
                     let xs = &audio[(start + (j0 + a) as i64) as usize..][..b - a];
-                    let q = &mut phase[a..b];
-                    c.apply(q);
                     if fused {
                         // The reference into the ring, then the sums from
                         // it, up to the ring's end at a time.
@@ -1292,7 +1290,8 @@ fn run(
                         while i < b {
                             let h = (j0 + i) % ring;
                             let stop = b.min(i + (ring - h));
-                            reference(held, h, &phase[i..stop], env.map(|e| &e[i..stop]));
+                            let (q, e) = (&mut phase[i..stop], env.map(|e| &e[i..stop]));
+                            reference_corrected(held, h, q, e, &mut c);
                             f.add_all(in_limit, i, &xs[i - a..stop - a], held, h);
                             i = stop;
                         }
@@ -1301,7 +1300,8 @@ fn run(
                         // Through the start of `held` (sample i of the
                         // block at slot i): nothing held is needed once the
                         // fit is not fused.
-                        reference(held, a, &phase[a..b], env.map(|e| &e[a..b]));
+                        let (q, e) = (&mut phase[a..b], env.map(|e| &e[a..b]));
+                        reference_corrected(held, a, q, e, &mut c);
                         f.add_all(in_limit, a, xs, held, a);
                     }
                     c.skip(n - b);
@@ -1363,8 +1363,8 @@ fn run(
                 // The correction in a local over the block: kept in
                 // registers rather than stored back every sample.
                 let mut c = corr;
-                c.apply(&mut phase[a..b]);
-                reference(held, a, &phase[a..b], env.map(|e| &e[a..b]));
+                let (q, e) = (&mut phase[a..b], env.map(|e| &e[a..b]));
+                reference_corrected(held, a, q, e, &mut c);
                 corr = c;
                 r.refs(&amp, segments, held, a, audio, start, j0 + a, j0 + b);
                 at = j0 + b;
@@ -1452,6 +1452,67 @@ fn reference(refs: &mut [u8], k0: usize, phase: &[u32], env: Option<&[f32]>) {
         // slice of `()` as long as a block gave other code: the loop's
         // count took a third bound.)
         None => scaled_cos_sin::<CHAINS, _>(refs, k0, phase, phase, |_| 1.0),
+    }
+}
+
+/// Whether the frequency correction's phases are added in the reference's
+/// own loop, sample by sample as it takes them, rather than to the
+/// generator's phases in a pass before it ([`Correction::apply`]): where
+/// the per-target forms take the side of the targets without a vector unit
+/// ([`SCALAR_FORMS`], so the group of one, [`GROUP`]). There the reference
+/// is one sample at a time, and the correction's adds in its loop save the
+/// phases' second pass, a load and a store a sample. Where the lanes are
+/// side by side, the correction's 64-bit lanes in the reference's loop of
+/// [`CHAINS`] cost more than that pass (findings O37). The phases are the
+/// same either way (integer addition modulo 2³²).
+const FOLDED: bool = SCALAR_FORMS;
+const _: () = assert!(!FOLDED || GROUP == 1);
+
+/// The reference of `phase` with the frequency correction `corr` added
+/// ([`Correction::next`]), into `refs` from slot `k0` on as [`reference`];
+/// `corr` moves past the samples. Where [`FOLDED`], each phase is taken
+/// with the correction's next phase added and `phase` is left as it was;
+/// elsewhere the correction is added to `phase` first
+/// ([`Correction::apply`]). The reference is the same bit for bit.
+#[inline(always)]
+fn reference_corrected(
+    refs: &mut [u8],
+    k0: usize,
+    phase: &mut [u32],
+    env: Option<&[f32]>,
+    corr: &mut Correction,
+) {
+    if FOLDED {
+        let phase = &*phase;
+        match env {
+            Some(env) => folded_cos_sin(refs, k0, phase, env, corr, |w| w),
+            // Weights of 1.0, as in `reference`.
+            None => folded_cos_sin(refs, k0, phase, phase, corr, |_| 1.0),
+        }
+    } else {
+        corr.apply(phase);
+        reference(refs, k0, phase, env);
+    }
+}
+
+/// [`scaled_cos_sin`]'s plain loop (`W` 1) in the layout of a group of one
+/// ([`FOLDED`]), with the frequency correction's phases added as the
+/// samples are taken.
+#[inline(always)]
+fn folded_cos_sin<X: Copy>(
+    out: &mut [u8],
+    k0: usize,
+    phase: &[u32],
+    xs: &[X],
+    corr: &mut Correction,
+    weight: impl Fn(X) -> f32,
+) {
+    let n = phase.len().min(xs.len());
+    let (phase, xs) = (&phase[..n], &xs[..n]);
+    let slots = out[k0 * PAIR..(k0 + n) * PAIR].chunks_exact_mut(PAIR);
+    for ((d, &q), &x) in slots.zip(phase).zip(xs) {
+        let w = weight(x);
+        put(d, 0, cos_sin_turns_times(q.wrapping_add(corr.next()), w));
     }
 }
 
@@ -1990,31 +2051,14 @@ impl Correction {
     }
 
     /// Adds the correction's phases to `phase`, sample by sample, and moves
-    /// past them: four at a time ([`Correction::lanes`]) where the target
-    /// has a vector unit, else one at a time ([`Correction::next`]). The
-    /// phases are the same.
-    #[inline(always)]
-    fn apply(&mut self, phase: &mut [u32]) {
-        self.apply_as::<VECTOR>(phase);
-    }
-
-    /// [`Correction::apply`]: four at a time, then single samples, if
-    /// `IN_LANES`; else one at a time. (Without a vector unit, the
-    /// Cortex-M33 build, opt-level "s" with rustc 1.93.0, kept the lanes'
-    /// 64-bit phases and steps in memory.) `apply` keys it on [`VECTOR`],
-    /// not on [`SCALAR_FORMS`](super::math::SCALAR_FORMS) as the reference
-    /// and the time search do: the correction does not touch their layout,
-    /// so the group-of-one tests keep the lanes here, and the tests call
-    /// both forms directly.
+    /// past them: four at a time ([`Correction::lanes`]), then single
+    /// samples ([`Correction::next`]). The phases are the same as
+    /// [`Correction::next`]'s. Only where the lanes are side by side: where
+    /// [`FOLDED`], the reference adds the correction itself
+    /// ([`reference_corrected`]).
     #[inline(always)]
     #[allow(clippy::needless_range_loop)] // lane by lane, see `LANES`
-    fn apply_as<const IN_LANES: bool>(&mut self, phase: &mut [u32]) {
-        if !IN_LANES {
-            for p in phase {
-                *p = p.wrapping_add(self.next());
-            }
-            return;
-        }
+    fn apply(&mut self, phase: &mut [u32]) {
         let n = phase.len();
         let mut lanes = self.lanes();
         let mut four = phase.chunks_exact_mut(LANES);

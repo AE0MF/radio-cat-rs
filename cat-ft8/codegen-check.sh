@@ -319,14 +319,17 @@ checks=(
   "x64r 6select paddw 16 one"
   # The fit one lane at a time with its sums in registers.
   "m33s 4Fit410add_all_as fploop5 15"
-  # The frequency correction one sample at a time, not in lanes.
-  "m33s 6blocks carries 24"
+  # The frequency correction one sample at a time, not in lanes (27 with
+  # its adds in the reference's loops, `FOLDED`; 24 in a pass of their own).
+  "m33s 6blocks carries 27"
   # No method of `Correction` out of line.
   "m33s 10Correction absent 0"
   # The reference polynomial's remainder by one shift and quarter by one sign word.
   "a64 6blocks cvtloop4 104"
-  # The same, one lane at a time with the quarter's swap as vsel.
-  "m33s 6blocks cvtloop1 31"
+  # The same, one lane at a time with the quarter's swap as vsel, and the
+  # frequency correction's phase added in the loop (`FOLDED`; 31 with the
+  # correction added in a loop of its own before it).
+  "m33s 6blocks cvtloop1 37"
   # The time search's products in the subtraction's closure: one lane at a time, the sign on the weight.
   "m33s 3run28_\$u7b\$\$u7b\$closure cvtloop1 31 one"
   # The half turn's sign after the weight, not a negation.

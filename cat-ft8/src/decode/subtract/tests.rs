@@ -1061,19 +1061,13 @@ fn correction_in_lanes_and_in_closed_form_follows_the_sequence() {
         }
         for n in [0usize, 1, 3, 4, 7, 240] {
             let phase: Vec<u32> = (0..n).map(|_| rnd() as u32).collect();
-            for form in 0..3 {
-                let mut q = phase.clone();
-                let (mut a, mut b) = (c0, c0);
-                match form {
-                    0 => a.apply(&mut q),
-                    1 => a.apply_as::<true>(&mut q),
-                    _ => a.apply_as::<false>(&mut q),
-                }
-                for (q, p) in q.iter().zip(&phase) {
-                    assert_eq!(*q, p.wrapping_add(b.next()), "apply {n}, form {form}");
-                }
-                assert!(same(&a, &b), "apply {n}, form {form}");
+            let mut q = phase.clone();
+            let (mut a, mut b) = (c0, c0);
+            a.apply(&mut q);
+            for (q, p) in q.iter().zip(&phase) {
+                assert_eq!(*q, p.wrapping_add(b.next()), "apply {n}");
             }
+            assert!(same(&a, &b), "apply {n}");
         }
     }
 }
@@ -1561,6 +1555,51 @@ fn reference_without_an_envelope_is_the_reference_times_one() {
         }
     }
     assert_eq!(checked, (3 * CHAINS + 8) * (GROUP + 1));
+}
+
+/// The reference with the frequency correction ([`reference_corrected`])
+/// against the correction added first ([`Correction::apply`]) and then
+/// [`reference`], byte for byte over the whole buffer, with and without an
+/// envelope, from every first slot modulo a group and beyond, over random
+/// corrections (wrapping included); the correction left where `apply`
+/// leaves it. Where [`FOLDED`] (the targets without a vector unit, and the
+/// group-one tests on a host) that is the folded form against the pass;
+/// elsewhere the two are the same code.
+#[test]
+fn the_folded_correction_is_the_correction_added_first() {
+    let mut n = Noise(29);
+    let word = |n: &mut Noise| (u64::from(words(n)) << 32) | u64::from(words(n));
+    let mut checked = 0;
+    for len in (0..=3 * CHAINS + 5).chain([BLOCK - 1, BLOCK]) {
+        let phase = test_phases(&mut n, len);
+        let env = test_weights(&mut n, len)
+            .iter()
+            .map(|&x| finite_reference(x))
+            .collect::<Vec<_>>();
+        for k0 in 0..=GROUP + 1 {
+            for with_env in [false, true] {
+                let c0 = Correction {
+                    phase: word(&mut n),
+                    step: word(&mut n) as i64,
+                    accel: (word(&mut n) >> 20) as i64,
+                };
+                let e = with_env.then_some(&env[..]);
+                let mut got = std::vec![0xa5u8; (k0 + len + 2 * GROUP) * PAIR];
+                let mut want = got.clone();
+                let (mut a, mut b) = (c0, c0);
+                let mut p = phase.clone();
+                reference_corrected(&mut got, k0, &mut p, e, &mut a);
+                let mut q = phase.clone();
+                b.apply(&mut q);
+                reference(&mut want, k0, &q, e);
+                assert_eq!(got, want, "length {len} slot {k0} {with_env}");
+                let state = |c: &Correction| (c.phase, c.step, c.accel);
+                assert_eq!(state(&a), state(&b), "length {len} slot {k0} {with_env}");
+                checked += 1;
+            }
+        }
+    }
+    assert_eq!(checked, (3 * CHAINS + 8) * (GROUP + 2) * 2);
 }
 
 /// `blocks` passes no envelope exactly for the blocks where it is 1.0 at
