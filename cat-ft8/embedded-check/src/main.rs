@@ -41,9 +41,7 @@ use core::panic::PanicInfo;
 use core::ptr::addr_of_mut;
 
 #[cfg(not(feature = "encoder-only"))]
-use cat_ft8::decode::{
-    Candidate, CandidateScratch, Decode, DecodeList, Decoder, FrontEnd, CANDIDATES,
-};
+use cat_ft8::decode::{Candidate, CandidateScratch, Decode, DecodeList, Decoder, FrontEnd};
 use cat_ft8::encode;
 use cat_ft8::message::{unpack, CallTable};
 use cat_ft8::waveform::{cos_turns, sin_turns, synthesize, Placement, Synth};
@@ -87,15 +85,19 @@ const _: () = assert!(Decoder::sync_scratch_len(setup::BAND) == 0);
 // Decoder buffers live in statics (`.bss`), as on a real target.
 #[cfg(not(feature = "encoder-only"))]
 mod buffers {
-    use super::setup::{BAND, DECODES};
+    use super::setup::{BAND, CONFIG, DECODES};
     use super::*;
+    /// The candidates the configuration keeps
+    /// (`DecodeConfig::candidate_capacity`), fewer than the recommended
+    /// `CANDIDATES`.
+    const KEPT: usize = CONFIG.candidate_capacity();
     pub static mut FRONT: FrontEnd = FrontEnd::new();
     pub static mut LEVELS: [u8; BAND.spectrogram_len()] = [0; BAND.spectrogram_len()];
-    pub static mut CANDIDATE_LIST: [Candidate; CANDIDATES] = [Candidate {
+    pub static mut CANDIDATE_LIST: [Candidate; KEPT] = [Candidate {
         score: 0,
         start_row: 0,
         base: 0,
-    }; CANDIDATES];
+    }; KEPT];
     pub static mut SCRATCH: CandidateScratch = CandidateScratch::new();
     pub static mut DECODES_LIST: [Decode; DECODES] = [Decode::EMPTY; DECODES];
 }

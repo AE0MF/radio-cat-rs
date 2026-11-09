@@ -43,8 +43,8 @@ use std::time::Instant;
 
 use cat_ft8::decode::{
     Band, Candidate, CandidateScratch, Decode, DecodeConfig, DecodeList, Decoder, FrontEnd,
-    OsdConfig, PassEvent, PassReport, PassStep, PassesReport, Stage, CANDIDATES, HOST_DECODES,
-    SMALL_DECODES, TABLE_BYTES,
+    OsdConfig, PassEvent, PassReport, PassStep, PassesReport, Stage, HOST_DECODES, SMALL_DECODES,
+    TABLE_BYTES,
 };
 use cat_ft8::message::CallTable;
 use cat_ft8::{wav, SAMPLE_RATE, SLOT_SAMPLES};
@@ -325,7 +325,7 @@ fn profile_line(
         ("sync_scratch_bytes", Decoder::sync_scratch_len(band) * 4),
         (
             "candidates_bytes",
-            CANDIDATES * std::mem::size_of::<Candidate>(),
+            setup.config.candidate_capacity() * std::mem::size_of::<Candidate>(),
         ),
         (
             "candidate_scratch_bytes",
@@ -441,7 +441,9 @@ fn run(a: &Args) -> Result<(), String> {
     let mut front = Box::new(FrontEnd::new());
     let mut levels = vec![0u8; band.spectrogram_len()];
     let mut sync = vec![0.0f32; Decoder::sync_scratch_len(band)];
-    let mut candidates = vec![Candidate::default(); CANDIDATES];
+    // As many candidates as the configuration keeps
+    // (`DecodeConfig::candidate_capacity`), not the recommended `CANDIDATES`.
+    let mut candidates = vec![Candidate::default(); a.setup.config.candidate_capacity()];
     let mut decoder = Decoder::new(
         &mut front,
         &mut levels,
