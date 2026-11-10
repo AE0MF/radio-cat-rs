@@ -3152,6 +3152,37 @@ and second-attempt runs per slot. Reported only: the off-air recording,
 the corpus seed-1 sets, x86-64 timing, per-stage CPU, the
 classification of changes.
 
+### Acceptance data as generated (2026-11-10)
+
+Generated after the freeze, before any run of B or C on it: `spread-a1`
+(900 slots, seed `spread-a1`), its reported points (fdop 0.2 and 3 Hz
+at −16 dB, 200 slots, seed `spread-a1x`), `spreadlow-a1` (2 000 slots,
+seed `spreadlow-a1`) and the corpus seed-101 sets (`sweep` 1 050, `dt`
+210, `freq` 150, `crowded` 80), none clipped; every file hashed, then
+the reference decoder (WSJT-X 3.0.0-rc1 `jt9`) run once at depth 3 and
+2 on the spread sets. One manifest of every set's and every reference
+output's SHA-256 has SHA-256
+dbaee03c7c9dd9082d9fc6d74c953b452bc3c4d6469987e12402fbf8f20915a4. The
+files' write protection is not enforced by their file system, so these
+hashes are checked before and after every run; a mismatch voids the
+set.
+
+The reference, decoded of sent (depth 3 / depth 2): `spread-a1` 808 /
+787 of 900, `spread-a1x` 184 / 182 of 200, `spreadlow-a1` 0 / 0 of
+2 000. By point on the main grid, depth 3 (J) / depth 2, 100 each:
+
+| fdop | −18 dB | −16 dB | −14 dB |
+|---|---|---|---|
+| 0.5 Hz | 84 / 74 | 100 / 97 | 100 / 100 |
+| 1 Hz | 72 / 67 | 97 / 96 | 100 / 99 |
+| 2 Hz | 57 / 57 | 98 / 98 | 100 / 99 |
+
+and at −16 dB, 0.2 Hz 95 / 93, 3 Hz 89 / 89. J = 808 is scored as the
+development reference was (316 of 360): two correct decodes the
+reference printed with a trailing "?" marker (one each at 0.5 and 1 Hz,
+−18 dB) count as misses; counting them would give 810. Fixed before C
+is run: G2 uses J = 808.
+
 ### Criteria (C against B; applied mechanically)
 
 | ID | Criterion | Pass if |
