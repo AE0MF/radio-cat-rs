@@ -69,7 +69,12 @@
 //!   500 slots); its own seeds (not in the default SETS);
 //! - `empty`: no signal — noise; noise with weak (0–20 dB) or strong
 //!   (20–50 dB) carriers; clipped full-scale noise; floored low-level
-//!   noise; impulsive noise.
+//!   noise; impulsive noise;
+//! - `quiet2`, `quiet4`, `loud`, `raw`: the `crowded` slots (its seeds:
+//!   the same messages, offsets, SNRs and noise sequence) with the noise
+//!   at another RMS, the SNRs against it: 2 and 4 LSB of a 16-bit sample
+//!   (2⁻¹⁴, 2⁻¹³), 0.5 (beyond ±1.0 often), and 0.03 × 32 768 (raw
+//!   integer scale); not in the default SETS.
 //!
 //! SETS is a comma list (default `sweep,crowded,edges,empty`); BLOCK is
 //! `main` (default) or `fresh` (other seeds, for confirming a chosen

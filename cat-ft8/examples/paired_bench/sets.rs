@@ -131,16 +131,17 @@ impl Slot {
     }
 }
 
-pub fn add_signal(out: &mut [f32], s: &Sent) {
+/// Adds `s` to `out`, its SNR against white noise of RMS `noise_rms`.
+fn add_signal(out: &mut [f32], s: &Sent, noise_rms: f64) {
     let payload = Payload::from_bits(s.payload).unwrap();
     if let Some(ch) = &s.channel {
         let start = (0.5 + s.dt) * 12_000.0;
-        let amp = f64::from(amplitude(s.snr, NOISE_RMS));
+        let amp = f64::from(amplitude(s.snr, noise_rms));
         channel::render(out, &encode_payload(&payload), s.freq, start, amp, ch);
         return;
     }
     let mut p = Placement::slot(s.freq as f32, s.dt as f32).unwrap();
-    p.amplitude = amplitude(s.snr, NOISE_RMS);
+    p.amplitude = amplitude(s.snr, noise_rms);
     synthesize(&encode_payload(&payload), &p, out).unwrap();
 }
 
@@ -161,6 +162,7 @@ pub fn set_size(set: &str) -> Option<usize> {
     match set {
         "sweep" => Some(15 * 1_000),
         "crowded" => Some(3 * 200),
+        "quiet2" | "quiet4" | "loud" | "raw" => Some(3 * 200),
         "wide" => Some(4 * 200),
         "fading" => Some(3 * 200),
         "edges" => Some(EDGE_CASES.len() * 100),
@@ -192,12 +194,33 @@ const EDGE_CASES: [(&str, f64, Option<f64>, usize, usize); 13] = [
 /// from `noise_seed`: the input of every set with signals, and of the
 /// `ceiling` mode's slots with some signals left out (same noise).
 pub fn render(sent: &[Sent], noise_seed: u64) -> Vec<f32> {
+    render_at(sent, noise_seed, NOISE_RMS)
+}
+
+/// [`render`] with noise of RMS `noise_rms` (the SNRs against it).
+fn render_at(sent: &[Sent], noise_seed: u64, noise_rms: f64) -> Vec<f32> {
     let mut samples = vec![0.0f32; SLOT_SAMPLES];
     for s in sent {
-        add_signal(&mut samples, s);
+        add_signal(&mut samples, s, noise_rms);
     }
-    add_noise(&mut samples, NOISE_RMS, noise_seed);
+    add_noise(&mut samples, noise_rms, noise_seed);
     samples
+}
+
+/// The noise RMS of a level set: `crowded`'s slots (the same seeds, so
+/// the same messages, offsets, SNRs and noise sequence) at another level.
+/// `quiet2` and `quiet4`: 2 and 4 LSB of a 16-bit sample (2⁻¹⁴ and
+/// 2⁻¹³, about −84 and −78 dBFS); `loud`: 0.5 (24.4 dB above the other
+/// sets; a large part of every slot beyond ±1.0); `raw`: 0.03 × 32 768,
+/// a slot of the other sets as raw 16-bit integer values.
+pub fn level_rms(set: &str) -> Option<f64> {
+    match set {
+        "quiet2" => Some(2.0 / 32_768.0),
+        "quiet4" => Some(4.0 / 32_768.0),
+        "loud" => Some(0.5),
+        "raw" => Some(NOISE_RMS * 32_768.0),
+        _ => None,
+    }
 }
 
 /// `n` distinct messages at random offsets (200–2 800 Hz, −0.3…+0.7 s)
@@ -400,7 +423,10 @@ fn empty_slot(index: usize, r: &mut Rng, noise_seed: u64) -> Slot {
 
 /// Builds slot `index` of `set` in `block`.
 pub fn build(set: &str, block: &str, index: usize) -> Slot {
-    let seed = slot_seed(set, block, index);
+    // The level sets are `crowded`'s slots: its seeds and messages.
+    let level = level_rms(set);
+    let kind = if level.is_some() { "crowded" } else { set };
+    let seed = slot_seed(kind, block, index);
     let mut r = Rng(seed);
     let noise_seed = noise_seed(seed);
     let one = |r: &mut Rng, snr: f64, dt: Option<f64>, f: Option<f64>| {
@@ -416,7 +442,7 @@ pub fn build(set: &str, block: &str, index: usize) -> Slot {
             channel: None,
         }
     };
-    let (point, sent, skip, cut) = match set {
+    let (point, sent, skip, cut) = match kind {
         "sweep" => {
             let snr = -22.0 + 0.5 * (index / 1_000) as f64;
             let sent = vec![one(&mut r, snr, None, None)];
@@ -467,7 +493,7 @@ pub fn build(set: &str, block: &str, index: usize) -> Slot {
         }
         _ => unreachable!(),
     };
-    let mut samples = render(&sent, noise_seed);
+    let mut samples = render_at(&sent, noise_seed, level.unwrap_or(NOISE_RMS));
     samples.truncate(cut);
     let samples = samples.split_off(skip.min(samples.len()));
     Slot {
