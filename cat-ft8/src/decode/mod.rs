@@ -78,12 +78,14 @@ pub use sync::{Candidate, SyncReport};
 /// Cortex-M, and 28 392 where it takes vectors; real-split twiddles, half
 /// Hann window, belief propagation's check degrees, each variable's edges
 /// and each edge's variable, the level-to-power table; and on every target
-/// the generator's rows for ordered-statistics decoding, 2 184 bytes, and
-/// the power-to-level steps, 1 024 bytes), in flash.
+/// the generator's rows for ordered-statistics decoding, 2 184 bytes, the
+/// power-to-level steps, 1 024 bytes, and the level-to-amplitude table of
+/// the second soft-bit metric, 1 024 bytes), in flash.
 pub const TABLE_BYTES: usize = fft::TABLE_BYTES
     + core::mem::size_of::<[u8; 83]>()
     + core::mem::size_of::<[[u16; 3]; 174]>()
     + core::mem::size_of::<[u8; 522]>()
+    + core::mem::size_of::<[f32; 256]>()
     + core::mem::size_of::<[f32; 256]>()
     + core::mem::size_of::<[u32; 256]>()
     + osd::ROWS_BYTES;

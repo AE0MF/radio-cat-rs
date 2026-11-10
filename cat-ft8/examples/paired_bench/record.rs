@@ -45,11 +45,18 @@ pub struct DecodeRecord {
     pub candidate: u16,
     pub hard_errors: u8,
     pub rounds: u8,
-    /// Decoded by OSD-1 after belief propagation failed (the candidate's
-    /// `Stage::Osd` reported, joined on pass and candidate): saved as
-    /// `"osd":true`, and left out otherwise, so records without the
-    /// option are as before.
+    /// Decoded by OSD-1 after belief propagation failed: the candidate's
+    /// last stage before `Stage::Snr` was `Stage::Osd` (joined on pass and
+    /// candidate), so a second attempt's belief-propagation decode after
+    /// a first attempt's OSD-1 is not OSD-1's. Saved as `"osd":true`, and
+    /// left out otherwise, so records without the option are as before.
+    /// An entry a later decode confirmed (`DecodeList::push`) keeps the
+    /// tier-2 decode's pass and candidate, and so its origin, though its
+    /// other fields are the confirming decode's.
     pub osd: bool,
+    /// An OSD-1 decode of the second tier (`Decode::tier2`): saved as
+    /// `"tier2":true`, and left out otherwise.
+    pub tier2: bool,
 }
 
 /// The report counts saved per slot.
@@ -62,6 +69,9 @@ pub struct Counts {
     pub truncated: u64,
     pub duplicates: u64,
     pub all_zero: u64,
+    /// CRC failures of every belief-propagation attempt
+    /// (`DecodeReport::crc_failed`: a candidate's first attempt as well,
+    /// where the second ran), so a count of CRC trials.
     pub crc_failed: u64,
     pub not_converged: u64,
     pub rows_filled: u64,
@@ -84,8 +94,10 @@ pub struct PassRecord {
     /// Duplicates of a payload an earlier pass listed.
     pub earlier: u64,
     pub all_zero: u64,
+    /// As `Counts::crc_failed`: every attempt's.
     pub crc_failed: u64,
     pub not_converged: u64,
+    /// Every attempt's rounds (`PassReport::bp_rounds`).
     pub bp_rounds: u64,
 }
 
@@ -168,8 +180,12 @@ pub struct SlotResult {
     /// are unchanged).
     pub passes: Option<Vec<PassRecord>>,
     /// Candidates OSD-1 ran on (`"osd_runs"`, saved only when not 0, so
-    /// records without the option are as before).
+    /// records without the option are as before). A candidate it ran on
+    /// after both attempts counts once.
     pub osd_runs: u64,
+    /// Candidates the second attempt ran on (`"second_attempts"`, saved
+    /// only when not 0).
+    pub second_attempts: u64,
 }
 
 /// `s` as a JSON string.
@@ -227,6 +243,10 @@ impl SlotResult {
                 o.truncate(o.len() - 1);
                 o.push_str(",\"osd\":true}");
             }
+            if d.tier2 {
+                o.truncate(o.len() - 1);
+                o.push_str(",\"tier2\":true}");
+            }
         }
         let c = &self.counts;
         let _ = write!(
@@ -258,6 +278,9 @@ impl SlotResult {
         }
         if self.osd_runs > 0 {
             let _ = write!(o, ",\"osd_runs\":{}", self.osd_runs);
+        }
+        if self.second_attempts > 0 {
+            let _ = write!(o, ",\"second_attempts\":{}", self.second_attempts);
         }
         o.push('}');
         o
@@ -311,6 +334,7 @@ impl SlotResult {
                         hard_errors: u(&d["hard_errors"])? as u8,
                         rounds: u(&d["rounds"])? as u8,
                         osd: d.get("osd").and_then(Value::as_bool).unwrap_or(false),
+                        tier2: d.get("tier2").and_then(Value::as_bool).unwrap_or(false),
                     })
                 })
                 .collect::<Option<_>>()?,
@@ -342,6 +366,10 @@ impl SlotResult {
                 ),
             },
             osd_runs: v.get("osd_runs").and_then(Value::as_u64).unwrap_or(0),
+            second_attempts: v
+                .get("second_attempts")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
             passes: match v.get("passes") {
                 None => None,
                 Some(x) => Some(
@@ -506,6 +534,8 @@ pub struct Decoded {
     pub passes: Option<Vec<PassRecord>>,
     /// Candidates OSD-1 ran on, over every pass.
     pub osd_runs: u64,
+    /// Candidates the second attempt ran on, over every pass.
+    pub second_attempts: u64,
 }
 
 /// Decodes `samples` after `skip` missing ones with `setup`, and classifies
@@ -543,20 +573,28 @@ pub fn decode_input(samples: &[f32], skip: usize, sent: &[Sent], setup: &Setup) 
     let mut stages = [0.0f64; Stage::ALL.len()];
     let mut bp_rounds = 0u64;
     let mut failed: Vec<(usize, BpFailure)> = Vec::new();
-    // The candidates OSD-1 ran on (any decode of theirs is OSD-1's: it
-    // runs only after belief propagation failed).
+    // The candidates OSD-1 ran on, and those it decoded (OSD-1 the last
+    // stage before the SNR's).
     let mut osd_ran: BTreeSet<(u8, u16)> = BTreeSet::new();
+    let mut osd_decoded: BTreeSet<(u8, u16)> = BTreeSet::new();
+    let mut second_attempts = 0u64;
     for i in 0..kept {
         let mut last = Instant::now();
-        let mut ran = false;
+        let (mut ran, mut by_osd, mut prev) = (false, false, None);
         let r = dec.decode_candidate_staged(i, &mut scratch, |st| {
             let now = Instant::now();
             stages[st.index()] += (now - last).as_secs_f64();
             ran |= st == Stage::Osd;
+            by_osd |= st == Stage::Snr && prev == Some(Stage::Osd);
+            second_attempts += u64::from(st == Stage::SecondAttempt);
+            prev = Some(st);
             last = now;
         });
         if ran {
             osd_ran.insert((1, i as u16));
+        }
+        if by_osd {
+            osd_decoded.insert((1, i as u16));
         }
         bp_rounds += u64::from(scratch.last_rounds());
         if let Some(r) = r {
@@ -564,6 +602,7 @@ pub fn decode_input(samples: &[f32], skip: usize, sent: &[Sent], setup: &Setup) 
                 failed.push((i, f));
             }
             list.push(i, &r).unwrap();
+            list.count_first_attempt_crc_failures(usize::from(scratch.first_attempt_crc_failed()));
         }
     }
     let rep = dec.report(&list);
@@ -574,13 +613,14 @@ pub fn decode_input(samples: &[f32], skip: usize, sent: &[Sent], setup: &Setup) 
     let decodes: Vec<DecodeRecord> = list
         .finish_payloads()
         .iter()
-        .map(|d| record(d, osd_ran.contains(&(1, d.candidate))))
+        .map(|d| record(d, osd_decoded.contains(&(1, d.candidate))))
         .collect();
     let outcomes = classify(&dec, rep.candidates_found, sent, &decodes, &failed, setup);
     Decoded {
         decodes,
         passes: None,
         osd_runs: osd_ran.len() as u64,
+        second_attempts,
         counts: Counts {
             found: rep.candidates_found as u64,
             kept: rep.candidates_kept as u64,
@@ -611,6 +651,7 @@ fn record(d: &Decode, osd: bool) -> DecodeRecord {
         hard_errors: d.hard_errors,
         rounds: d.rounds,
         osd,
+        tier2: d.tier2(),
     }
 }
 
@@ -644,9 +685,13 @@ pub fn decode_passes_input(samples: &[f32], skip: usize, sent: &[Sent], setup: &
     audio.extend_from_slice(samples);
     let mut seconds: BTreeMap<String, f64> = BTreeMap::new();
     let mut passes: Vec<PassRecord> = Vec::new();
-    // (pass, candidate) of every candidate OSD-1 ran on: a pass reports
+    // (pass, candidate) of every candidate OSD-1 ran on, and of those it
+    // decoded (OSD-1 the last stage before the SNR's): a pass reports
     // each candidate's stages in turn, each beginning with `Refine`.
     let mut osd_ran: BTreeSet<(u8, u16)> = BTreeSet::new();
+    let mut osd_decoded: BTreeSet<(u8, u16)> = BTreeSet::new();
+    let mut prev: Option<Stage> = None;
+    let mut second_attempts = 0u64;
     let mut at: Option<u16> = None;
     let mut last = Instant::now();
     let slot = dec.decode_passes_staged(&mut audio, skip, &mut scratch, &mut list, |e| {
@@ -659,8 +704,16 @@ pub fn decode_passes_input(samples: &[f32], skip: usize, sent: &[Sent], setup: &
                     PassStep::Candidate(Stage::Osd) => {
                         osd_ran.insert((pass, at.expect("a candidate's first stage")));
                     }
+                    PassStep::Candidate(Stage::SecondAttempt) => second_attempts += 1,
+                    PassStep::Candidate(Stage::Snr) if prev == Some(Stage::Osd) => {
+                        osd_decoded.insert((pass, at.expect("a candidate's first stage")));
+                    }
                     _ => {}
                 }
+                prev = match step {
+                    PassStep::Candidate(st) => Some(st),
+                    _ => None,
+                };
                 let t = (now - last).as_secs_f64();
                 let name = match step {
                     PassStep::Subtract => "subtract",
@@ -718,7 +771,7 @@ pub fn decode_passes_input(samples: &[f32], skip: usize, sent: &[Sent], setup: &
         .finish_payloads()
         .iter()
         .enumerate()
-        .map(|(i, d)| record(d, osd_ran.contains(&(pass_of(i), d.candidate))))
+        .map(|(i, d)| record(d, osd_decoded.contains(&(pass_of(i), d.candidate))))
         .collect();
     // The last pass's failures, found again (deterministic, not timed).
     let mut failed: Vec<(usize, BpFailure)> = Vec::new();
@@ -748,6 +801,7 @@ pub fn decode_passes_input(samples: &[f32], skip: usize, sent: &[Sent], setup: &
         outcomes,
         passes: Some(passes),
         osd_runs: osd_ran.len() as u64,
+        second_attempts,
     }
 }
 
@@ -828,6 +882,7 @@ pub fn decode_slot(set: &str, block: &str, index: usize, slot: &Slot, setup: &Se
         outcomes: Some(d.outcomes),
         passes: d.passes,
         osd_runs: d.osd_runs,
+        second_attempts: d.second_attempts,
     }
 }
 

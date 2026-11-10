@@ -140,6 +140,9 @@ fn decodes_print_one_json_object_each() {
         ("host", "host,osd=10:21"),
         ("host", "host,lone=-17"),
         ("host,lone=off", "host,lone=-30"),
+        ("host", "host,osd=10:21:21"),
+        ("host", "host,osd=10:21:0"),
+        ("small", "small,retry=0"),
     ] {
         let a = decode_cmd(&path, &["--raw", "--config", plain]);
         let b = decode_cmd(&path, &["--raw", "--config", osd]);
@@ -259,6 +262,7 @@ fn profile_adds_one_line_of_timings_memory_and_counts() {
         "duplicates",
         "all_zero_rejected",
         "crc_failed",
+        "last_attempt_crc_failed",
         "not_converged",
         "rows_filled",
         "sanitised_samples",
@@ -331,6 +335,7 @@ fn further_passes_add_decodes_and_profile_keys() {
         "duplicates",
         "all_zero_rejected",
         "crc_failed",
+        "last_attempt_crc_failed",
         "not_converged",
     ] {
         assert_eq!(p3[k].as_u64().unwrap(), total(k), "{k}");
@@ -439,7 +444,7 @@ fn unusable_files_and_arguments_are_errors() {
     fail(
         decode_cmd(&rate, &["--config", "fast"]),
         2,
-        "--config needs host or small[,passes=N][,osd=C:T|off][,lone=X|off], not",
+        "--config needs host or small[,passes=N][,osd=C:T[:T2]|off][,retry=N][,lone=X|off], not",
     );
     fail(
         decode_cmd(&rate, &["--config", "host,passes=4"]),
@@ -461,6 +466,12 @@ fn unusable_files_and_arguments_are_errors() {
         "host,osd=x:21",
         "host,osd=65536:21",
         "host,osd=10:256",
+        "host,osd=10:21:256",
+        "host,osd=10:21:x",
+        "host,osd=10:21:31:40",
+        "host,retry=x",
+        "host,retry=65536",
+        "host,retry=-1",
         "host,lone=x",
         "host,lone=NaN",
         "host,lone=inf",

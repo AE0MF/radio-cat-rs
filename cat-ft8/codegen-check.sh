@@ -116,6 +116,7 @@ builds=("a64 aarch64-unknown-linux-gnu - - - 1"
 # most the bound, and a function with no loop fails it; `vecor` counts
 # `orr` on vector registers, at least the bound;
 # `calls_within_limit` counts calls of `within_limit`, at least the bound;
+# `rowcalls` counts calls of `Rows::row` (Thumb), at most the bound;
 # `ldn` counts `ld2`, `ld3` and `ld4`, at least the bound;
 # `vec2` counts instructions with a two-lane `.2d` operand, at most the bound;
 # `vec8h` counts instructions with an eight-lane 16-bit `.8h` operand
@@ -413,8 +414,16 @@ checks=(
   # The soft bits' rows looked up once a symbol, not once a tone: the loop
   # over a symbol's tones, the shortest with a division (the logarithm's,
   # one a tone), calls `Rows::row` no times (with the rows looked up a
-  # tone, it holds the calls).
-  "m33s soft_bits_at divlooprows 0")
+  # tone, it holds the calls). Both metrics' soft bits are this function
+  # (`soft_bits_at` calls it).
+  "m33s soft_bits_by_metric divlooprows 0"
+  # The same for the amplitude metric, whose tones need no division: the
+  # function calls `Rows::row` twice in all (the two rows a symbol
+  # straddles, once a symbol). Today both metrics share the tone loop
+  # above. Were it split by metric, a copy that looked its rows up a tone
+  # would add calls of its own and fail this bound; so would a split of
+  # the symbol loop itself, which would then need the checks reread.
+  "m33s soft_bits_by_metric rowcalls 2")
 
 declare -A asm
 for b in "${builds[@]}"; do
@@ -542,6 +551,7 @@ for entry in "${checks[@]}"; do
     metric == "eors" && /^\teor\t/ { n++; nf[found]++ }
     metric == "vecor" && /^\torr\tv[0-9]+\./ { n++; nf[found]++ }
     metric == "calls_within_limit" && /^\tbl\t.*within_limit/ { n++; nf[found]++ }
+    metric == "rowcalls" && /^\tbl\t.*Rows3row/ { n++; nf[found]++ }
     metric == "insns" && /^\t[a-z]/ { n++; nf[found]++ }
     metric == "fpbranches" && /^\t[a-z]/ {
       if (fcmp && ($1 ~ /^b\.[a-z]+$/ || ($1 ~ /^j[a-z]+$/ && $1 != "jmp"))) { n++; nf[found]++ }
@@ -639,6 +649,7 @@ for entry in "${checks[@]}"; do
     shortloop) what="instructions in the shortest loop (ceiling $bound)"; [ "$n" -le "$bound" ] && ok=1 || ok=0 ;;
     vecor) what="vector ors (floor $bound)"; [ "$n" -ge "$bound" ] && ok=1 || ok=0 ;;
     calls_within_limit) what="calls of within_limit (floor $bound)"; [ "$n" -ge "$bound" ] && ok=1 || ok=0 ;;
+    rowcalls) what="calls of Rows::row (ceiling $bound)"; [ "$n" -le "$bound" ] && ok=1 || ok=0 ;;
     insns) what="instructions (ceiling $bound)"; [ "$n" -le "$bound" ] && ok=1 || ok=0 ;;
     fpbranches) what="f32 compares followed by a branch (ceiling $bound)"; [ "$n" -le "$bound" ] && ok=1 || ok=0 ;;
     mulloop*) what="instructions in the loop of ${metric#mulloop} four-lane multiplies (ceiling $bound)"; [ "$n" -le "$bound" ] && ok=1 || ok=0 ;;

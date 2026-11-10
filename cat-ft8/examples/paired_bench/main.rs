@@ -88,7 +88,11 @@
 //! passes `passes=N` (1–3), `later=N` (candidates in every pass after the
 //! first), `seg=N` and `drift=0|1` (the subtraction), and `osd=C:T`
 //! (OSD-1 on each pass's first C candidates, accepting a codeword at
-//! most T bits from the hard decisions) or `osd=off`; `host` has it on at
+//! most T bits from the hard decisions; `osd=C:T:T2` adds a second tier
+//! up to T2 bits on the second attempt's soft bits) or `osd=off`, and
+//! `retry=N` (the second attempt on those of each pass's first N
+//! candidates, by sync score, that the first attempt fails on; 0 off);
+//! `host` has it on at
 //! 10:21 (since 748f34d), `small` off, and `osd=0:T` means off too. So a
 //! `host` run, and a `compare` against one, includes OSD-1 from 748f34d
 //! on; earlier `host` records are OSD-1 off (`host,osd=off` now).
@@ -315,15 +319,26 @@ pub fn parse_config(spec: &str) -> Result<Setup, String> {
             "later" => s.config.with_later_candidates(num(v)? as usize),
             "osd" if v == "off" => s.config.with_osd(None),
             "osd" => {
-                let (c, t) = v.split_once(':').ok_or("osd needs C:T or off")?;
+                let (c, t) = v.split_once(':').ok_or("osd needs C:T[:T2] or off")?;
+                let (t, t2) = t.split_once(':').map_or((t, None), |(t, t2)| (t, Some(t2)));
+                let bad = || format!("osd={v}: C 0–65 535, T and T2 0–255, or off");
                 let (c, t): (u16, u8) = match (c.parse(), t.parse()) {
                     (Ok(c), Ok(t)) => (c, t),
-                    _ => return Err(format!("osd={v}: C 0–65 535, T 0–255, or off")),
+                    _ => return Err(bad()),
+                };
+                let t2: u8 = match t2.map(str::parse) {
+                    None => t,
+                    Some(Ok(t2)) => t2,
+                    Some(Err(_)) => return Err(bad()),
                 };
                 // One representation of "off": zero candidates is None.
-                s.config
-                    .with_osd((c > 0).then(|| cat_ft8::decode::OsdConfig::new(c, t)))
+                let osd = cat_ft8::decode::OsdConfig::new(c, t).with_tier2(t2);
+                s.config.with_osd((c > 0).then_some(osd))
             }
+            "retry" => s.config.with_retry(
+                v.parse()
+                    .map_err(|_| format!("retry={v}: 0–65 535 candidates"))?,
+            ),
             "lone" if v == "off" => s.config.with_lone_decode_min_snr(None),
             "lone" => s.config.with_lone_decode_min_snr(Some(num(v)? as f32)),
             "seg" | "drift" => s

@@ -100,7 +100,7 @@
 //!
 //! # Decode command output (format version 0)
 //!
-//! `cat-ft8-decode FILE.wav [--config host|small[,passes=N][,osd=C:T|off][,lone=X|off]] [--raw] [--profile]`
+//! `cat-ft8-decode FILE.wav [--config host|small[,passes=N][,osd=C:T[:T2]|off][,retry=N][,lone=X|off]] [--raw] [--profile]`
 //! reads a 12 kHz mono 16-bit PCM WAV file. Its first 15 s are the slot: a
 //! shorter file is decoded as a partial slot, and samples after 15 s are
 //! ignored (and not read). Other sample rates and channel counts are
@@ -111,11 +111,16 @@
 //! pass-1 decode below −17 dB); `--config small` is `SMALL`
 //! over 200–2900 Hz with 64 decodes (one pass, no OSD-1).
 //! `,passes=N` (1–3) sets the configuration's pass count: after each pass
-//! but the last, its decodes are subtracted from the audio and the
-//! residual is decoded again (`decode::Decoder::decode_passes`).
+//! but the last, its decodes are subtracted from the audio (a tier-2
+//! decode only once confirmed) and the residual is decoded again
+//! (`decode::Decoder::decode_passes`).
 //! `,osd=C:T` sets the ordered-statistics decoding
 //! (`decode::DecodeConfig::with_osd` with `decode::OsdConfig::new(C, T)`;
-//! `osd=off` or `osd=0:T` turns it off); `,lone=X` sets
+//! `osd=off` or `osd=0:T` turns it off; `,osd=C:T:T2` adds a second tier
+//! up to T2 bits, `decode::OsdConfig::with_tier2`); `,retry=N` sets
+//! `decode::DecodeConfig::with_retry` (a second attempt on those of each
+//! pass's first N candidates that the first attempt fails on; 0 turns it
+//! off); `,lone=X` sets
 //! `decode::DecodeConfig::with_lone_decode_min_snr` (pass 2 after a
 //! single pass-1 decode runs only if its SNR is at least X dB; `host` has
 //! −17) and `,lone=off` always runs it; the output format is the same.
@@ -137,7 +142,14 @@
 //! - `pass`: the pass that found it, from 1 (always 1 with one pass);
 //! - `candidate`, `hard_errors`, `rounds`, `score`: the fields of
 //!   `decode::Decode` of the same names (`candidate` is the index in its
-//!   own pass's search, so `pass` and `candidate` together identify it).
+//!   own pass's search, so `pass` and `candidate` together identify the
+//!   candidate that listed it). One exception: a tier-2 decode that a
+//!   later decode confirmed (`decode::DecodeList::push`) keeps its line's
+//!   place, `pass` and `candidate`, while `freq`, `dt`, `snr`,
+//!   `hard_errors`, `rounds` and `score` are the confirming decode's,
+//!   which another candidate, possibly of a later pass, found;
+//! - `tier2`: `true` on a tier-2 decode (`decode::Decode::tier2`) never
+//!   confirmed, and absent from every other line.
 //!
 //! `--raw` adds a line for each decode whose payload did not unpack, with
 //! `"payload"` (the 77 bits as 10 bytes, most significant first, in hex),
@@ -147,14 +159,19 @@
 //! `--profile` adds one last line, `{"profile": {...}}`, with `"format": 0`,
 //! `"config"`, `"band_lo_hz"`, `"band_hi_hz"`, `"decode_capacity"`, stage
 //! times in keys ending `_seconds` (`read`, `feed`, `sync`, `candidates` —
-//! split into `refine`, `soft_bits`, `belief_propagation` and `snr` —
+//! split by `decode::Stage` into `refine`, `soft_bits`,
+//! `belief_propagation`, `osd`, `second_attempt` (its soft bits and belief
+//! propagation) and `snr` —
 //! `finish`, and `total` from the first feed to the end of `finish`,
 //! single-threaded), memory in keys ending `_bytes` (each
 //! buffer, `peak_bytes` their sum, `static_table_bytes`), and every
 //! `decode::DecodeReport` count under its field name (the slot's report,
 //! `decode::PassesReport::report`: the search, list and rejection counts
 //! are totals over every pass, the input counters those of the slot's
-//! audio; stage times are summed over passes too). With more than one
+//! audio; stage times are summed over passes too; `crc_failed` counts
+//! every belief-propagation attempt's CRC failures, the second attempt's
+//! first attempt included, `last_attempt_crc_failed` the candidates'
+//! results). With more than one
 //! pass configured it also has `subtract_seconds` (in `total`),
 //! `residual_bytes` (in `peak_bytes`; the subtraction's working storage is
 //! the spectrogram's buffer, idle between passes, so it adds nothing),
@@ -171,7 +188,8 @@
 //! `passN_sync_seconds`, `passN_candidates_seconds`,
 //! `passN_subtract_seconds` (N ≥ 2) and the pass's own counts
 //! `passN_<count>` (`subtracted`, the search and list counts of
-//! `decode::PassReport`, `earlier_pass_duplicates`, `bp_rounds`).
+//! `decode::PassReport`, `earlier_pass_duplicates`, `bp_rounds`: the
+//! rounds of every attempt, both where a second ran).
 //!
 //! The format is version 0 and may change until a release; a change will
 //! raise the version reported in the profile line.
@@ -280,6 +298,7 @@ mod tests {
         "VAR_EDGES",
         "EDGE_VARS",
         "LEVEL_POWER",
+        "LEVEL_AMPLITUDE",
         "LEVEL_STEPS",
         "OSD_ROWS",
     ];
@@ -380,6 +399,7 @@ mod tests {
             + size_of_val(&crate::decode::bp::VAR_EDGES)
             + size_of_val(&crate::decode::bp::EDGE_VARS)
             + size_of_val(&crate::decode::tables::LEVEL_POWER)
+            + size_of_val(&crate::decode::tables::LEVEL_AMPLITUDE)
             + size_of_val(&crate::decode::tables::LEVEL_STEPS)
             + size_of_val(&crate::decode::osd::OSD_ROWS);
         assert_eq!(crate::decode::TABLE_BYTES, parts);

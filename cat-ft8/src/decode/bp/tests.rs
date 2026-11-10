@@ -1040,6 +1040,7 @@ fn decode_soft_first_form(
             payload,
             rounds: round,
             hard_errors: hard_errors(hard),
+            tier2: false,
         })
     };
     if hard_decide_first_form(&total, &mut hard) {

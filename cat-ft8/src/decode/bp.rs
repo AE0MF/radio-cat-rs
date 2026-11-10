@@ -110,6 +110,9 @@ pub struct BpDecode {
     /// saturating at 255. Bits whose soft value is exactly 0 (erased or
     /// tied) have no channel decision and are not counted.
     pub hard_errors: u8,
+    /// An ordered-statistics decode of the second tier (the decoder's
+    /// `OsdConfig`); never belief propagation's.
+    pub tier2: bool,
 }
 
 /// Why a decode failed.
@@ -288,6 +291,7 @@ pub fn decode_soft(
                 payload,
                 rounds: round,
                 hard_errors: hard_errors(hard),
+                tier2: false,
             });
         }
         if round == max_rounds {

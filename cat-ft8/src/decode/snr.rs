@@ -44,8 +44,9 @@
 
 use super::frontend::Spectrogram;
 use super::math::log2_power;
-use super::soft::{interpolated_tone_power, level_power, straddle};
+use super::soft::{interpolated_tone, level_power, straddle};
 use super::sync::Candidate;
+use super::tables::LEVEL_POWER;
 use crate::SYMBOL_COUNT;
 
 /// 10 · log10(2).
@@ -90,7 +91,7 @@ pub(crate) fn estimate(
     let (mut signal, mut symbols) = (0.0f32, 0u32);
     for (k, &tone) in tones.iter().enumerate() {
         let centre = i32::from(c.start_row) + 2 * k as i32;
-        if let Some(p) = interpolated_tone_power(spec, centre, &rows, &bins, tone, stored) {
+        if let Some(p) = interpolated_tone(spec, centre, &rows, &bins, tone, stored, &LEVEL_POWER) {
             signal += p;
             symbols += 1;
         }

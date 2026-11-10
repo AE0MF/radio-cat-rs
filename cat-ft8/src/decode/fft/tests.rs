@@ -18,7 +18,7 @@ use std::string::String;
 use std::vec::Vec;
 
 use super::*;
-use crate::decode::tables::{LEVEL_POWER, LEVEL_STEPS};
+use crate::decode::tables::{LEVEL_AMPLITUDE, LEVEL_POWER, LEVEL_STEPS};
 
 /// e^(−2πit/1920) as (cos, −sin), computed in f64 and rounded.
 fn generate_twiddles() -> Vec<[f32; 2]> {
@@ -45,6 +45,14 @@ fn generate_split_twiddles() -> Vec<[f32; 2]> {
 fn generate_level_power() -> Vec<f32> {
     (0..256)
         .map(|v| libm::pow(10.0, (f64::from(v) - 255.0) / 20.0) as f32)
+        .collect()
+}
+
+/// 10^((v − 255) / 40) for v = 0..=255: the square root of each
+/// [`LEVEL_POWER`] value, the second soft-bit metric's tone amplitude.
+fn generate_level_amplitude() -> Vec<f32> {
+    (0..256)
+        .map(|v| libm::pow(10.0, (f64::from(v) - 255.0) / 40.0) as f32)
         .collect()
 }
 
@@ -142,6 +150,24 @@ fn tables_source() -> String {
         writeln!(s, "    {},", line.join(", ")).unwrap();
     }
     writeln!(s, "];\n").unwrap();
+    let amplitude = generate_level_amplitude();
+    writeln!(
+        s,
+        "/// Linear amplitude of each 8-bit spectrogram level v: 10^((v − 255) / 40), v = 0..=255."
+    )
+    .unwrap();
+    writeln!(s, "#[rustfmt::skip]").unwrap();
+    writeln!(
+        s,
+        "pub(crate) static LEVEL_AMPLITUDE: [f32; {}] = [",
+        amplitude.len()
+    )
+    .unwrap();
+    for chunk in amplitude.chunks(6) {
+        let line: Vec<String> = chunk.iter().map(|x| std::format!("{x:?}")).collect();
+        writeln!(s, "    {},", line.join(", ")).unwrap();
+    }
+    writeln!(s, "];\n").unwrap();
     let steps = generate_level_steps();
     writeln!(
         s,
@@ -220,6 +246,7 @@ fn decode_tables_match_their_definitions() {
     let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
     assert_eq!(bits(&HANN_HALF), bits(&generate_hann_half()));
     assert_eq!(bits(&LEVEL_POWER), bits(&generate_level_power()));
+    assert_eq!(bits(&LEVEL_AMPLITUDE), bits(&generate_level_amplitude()));
     assert_eq!(LEVEL_STEPS.to_vec(), generate_level_steps());
 }
 

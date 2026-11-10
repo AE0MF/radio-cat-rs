@@ -729,21 +729,38 @@ fn multi_pass_golden_hashes() {
 }
 
 /// The split API driving the passes by hand — candidates decoded on
-/// several threads in any order, merged in order, each pass's decodes
-/// subtracted in list order on one thread — gives exactly what
-/// `decode_passes` gives: decodes, the slot's report (search counts summed
-/// over passes, input counters from pass 1, the list's counts) and the
-/// residual, with and without a missing start.
+/// several threads in any order, merged in order (with their first
+/// attempts' CRC failures), each pass's subtractions
+/// (`DecodeList::to_subtract`) made in that order on one thread — gives
+/// exactly what `decode_passes` gives: decodes, the slot's report (search
+/// counts summed over passes, input counters from pass 1, the list's
+/// counts) and the residual, with and without a missing start. The last
+/// slot has a pass-1 decode of OSD-1's second tier, not subtracted before
+/// pass 2, which confirms it, so it is subtracted before pass 3 (checked).
 #[test]
 fn passes_by_hand_on_threads_match_decode_passes() {
     use cat_ft8::decode::{
-        subtract, CandidateResult, CandidateScratch, Decode, DecodeList, SUBTRACT_SCRATCH_BYTES,
+        subtract, CandidateResult, CandidateScratch, Decode, DecodeList, OsdConfig,
+        SUBTRACT_SCRATCH_BYTES,
     };
     let (crowd, _) = crowded_slot(30, 22);
-    for skip in [0, 12_000] {
-        let mut slot = crowd.clone();
-        slot[..skip].fill(0.0);
-        for (name, band, config, capacity) in multi_pass_setups() {
+    let standard = standard_slot(20, 63, -22.0, 8.0);
+    let tier2 = (
+        "HOST, second attempt and tier 2",
+        Band::DEFAULT,
+        DecodeConfig::HOST
+            .with_retry(10)
+            .with_osd(Some(OsdConfig::new(10, 21).with_tier2(31))),
+        HOST_DECODES,
+    );
+    let cases = multi_pass_setups()
+        .into_iter()
+        .map(|setup| (&crowd, setup))
+        .chain([(&standard, tier2)]);
+    for (input, (name, band, config, capacity)) in cases {
+        for skip in [0, 12_000] {
+            let mut slot = input.clone();
+            slot[..skip].fill(0.0);
             let (want, want_residual) = decode_passes_setup(&slot, skip, band, config, capacity);
             for threads in [1, 3, 8] {
                 let mut w = Work::new(band);
@@ -754,20 +771,22 @@ fn passes_by_hand_on_threads_match_decode_passes() {
                 let mut sub_scratch = vec![0u8; SUBTRACT_SCRATCH_BYTES];
                 let mut first_report = None;
                 let mut search = [0usize; 3];
-                let mut begin = 0;
+                // Tier-2 decodes listed, and earlier entries confirmed.
+                let (mut listed, mut confirmed) = (0, 0);
                 for pass in 1..=config.passes {
                     if pass > 1 {
-                        let new: Vec<Decode> = list.finish_payloads()[begin..].to_vec();
-                        if new.is_empty() || list.len() == capacity {
+                        let due: Vec<Decode> = list.to_subtract().copied().collect();
+                        if due.is_empty() || list.len() == capacity {
                             break;
                         }
-                        for d in &new {
+                        for d in &due {
                             subtract(&mut audio, d, skip, &config.subtract, &mut sub_scratch)
                                 .unwrap();
                         }
                         list.next_pass();
                     }
-                    let before = list.len();
+                    let tiers: Vec<bool> =
+                        list.finish_payloads().iter().map(|d| d.tier2()).collect();
                     dec.start_slot();
                     dec.skip(skip);
                     dec.feed(&audio[skip..]);
@@ -781,28 +800,44 @@ fn passes_by_hand_on_threads_match_decode_passes() {
                     search[2] += sync.dropped;
                     let kept = sync.kept;
                     let d = &dec;
-                    let mut results: Vec<(usize, CandidateResult)> = std::thread::scope(|s| {
-                        let hs: Vec<_> = (0..threads)
-                            .map(|t| {
-                                s.spawn(move || {
-                                    let mut scratch = Box::new(CandidateScratch::new());
-                                    (t..kept)
-                                        .step_by(threads)
-                                        .rev()
-                                        .map(|i| (i, d.decode_candidate(i, &mut scratch).unwrap()))
-                                        .collect::<Vec<_>>()
+                    let mut results: Vec<(usize, CandidateResult, bool)> =
+                        std::thread::scope(|s| {
+                            let hs: Vec<_> = (0..threads)
+                                .map(|t| {
+                                    s.spawn(move || {
+                                        let mut scratch = Box::new(CandidateScratch::new());
+                                        (t..kept)
+                                            .step_by(threads)
+                                            .rev()
+                                            .map(|i| {
+                                                let r =
+                                                    d.decode_candidate(i, &mut scratch).unwrap();
+                                                (i, r, scratch.first_attempt_crc_failed())
+                                            })
+                                            .collect::<Vec<_>>()
+                                    })
                                 })
-                            })
-                            .collect();
-                        hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
-                    });
+                                .collect();
+                            hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
+                        });
                     results.sort_by_key(|r| r.0);
+                    let crc = results.iter().filter(|r| r.2).count();
                     let ordered: Vec<CandidateResult> = results.into_iter().map(|r| r.1).collect();
+                    listed += ordered
+                        .iter()
+                        .filter(|r| matches!(r, Ok(d) if d.tier2()))
+                        .count();
                     list.merge(&ordered).unwrap();
+                    list.count_first_attempt_crc_failures(crc);
+                    let now = list.finish_payloads();
+                    confirmed += tiers
+                        .iter()
+                        .zip(now)
+                        .filter(|(&t, e)| t && !e.tier2())
+                        .count();
                     if pass == 1 {
                         first_report = Some(dec.report(&list));
                     }
-                    begin = before;
                 }
                 // The list's counts over the slot, the searches summed, the
                 // input counters pass 1's.
@@ -829,6 +864,9 @@ fn passes_by_hand_on_threads_match_decode_passes() {
                         .all(|(a, b)| a.to_bits() == b.to_bits()),
                     "{at}"
                 );
+                if name == tier2.0 && skip == 0 {
+                    assert!(listed >= 1 && confirmed >= 1, "{at}: {listed} {confirmed}");
+                }
             }
         }
     }

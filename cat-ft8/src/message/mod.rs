@@ -166,6 +166,25 @@ impl Payload {
     pub fn message_type(&self) -> MessageType {
         MessageType::from_i3_n3(self.i3(), self.n3())
     }
+
+    /// Whether this is a standard (type 1) message whose two calls are
+    /// neither hashed nor suffixed: neither `c28` field in the 22-bit hash
+    /// range and both `/R` bits clear (type 2's `/P` is another type). Read
+    /// from the fields (`c28 r1 c28 r1 R1 g15 i3`), not from text.
+    pub(crate) fn is_plain_standard(&self) -> bool {
+        // From the words: bits 49–76 (`c28`), 48 (`r1`), 20–47 (`c28`), 19
+        // (`r1`) of the 77, no `u128` (a Cortex-M33 pays for its shifts).
+        let [w0, w1, w2] = self.0;
+        let first = (w1 >> 17) | (w2 & 0x1fff) << 15;
+        let second = (w0 >> 20) | (w1 & 0xffff) << 12;
+        let hashed = |c28: u32| (NTOKENS..NTOKENS + MAX22).contains(&c28);
+        // Type 1 is `i3` 1 (`MessageType::Standard`).
+        self.i3() == 1
+            && !hashed(first)
+            && (w1 >> 16) & 1 == 0
+            && !hashed(second)
+            && (w0 >> 19) & 1 == 0
+    }
 }
 
 /// As the `u128` field printed: `Payload(` the 77 bits `)`.
@@ -1337,6 +1356,69 @@ mod tests {
         let mut t: CallTable<16> = CallTable::new();
         let p = pack(text, &mut t).unwrap();
         unpack(&p, &mut t).unwrap()
+    }
+
+    /// The tier-2 filter reads the fields: standard messages with two
+    /// calls or a token sent in full pass; a hashed call, a `/R` (type 1)
+    /// or `/P` (type 2) suffix, or another type fail, and so does a
+    /// suffix bit set beside a token (shown without it as text).
+    #[test]
+    fn plain_standard_messages_are_told_by_their_fields() {
+        let mut t: CallTable<16> = CallTable::new();
+        let mut is = |text: &str| pack(text, &mut t).unwrap().is_plain_standard();
+        for text in [
+            "CQ K1ABC FN42",
+            "K1ABC W9XYZ -11",
+            "W9XYZ K1ABC RR73",
+            "CQ DX K1ABC FN42",
+        ] {
+            assert!(is(text), "{text}");
+        }
+        for text in [
+            "<PJ4/K1ABC> W9XYZ -11",
+            "W9XYZ <PJ4/K1ABC> RR73",
+            "K1ABC/R W9XYZ FN42",
+            "K1ABC W9XYZ/R R-11",
+            "G4ABC/P PA9XYZ JO22",
+            "TNX BOB 73 GL",
+            "<W9XYZ> PJ4/K1ABC RRR",
+        ] {
+            assert!(!is(text), "{text}");
+        }
+        // "CQ K1ABC FN42" with the first call's suffix bit set unpacks as
+        // the same text, but its fields are not plain.
+        let cq = pack("CQ K1ABC FN42", &mut NoHashes).unwrap();
+        let flagged = Payload::from_bits(cq.bits() | 1 << 48).unwrap();
+        assert_eq!(unpack(&flagged, &mut NoHashes).unwrap(), "CQ K1ABC FN42");
+        assert!(cq.is_plain_standard() && !flagged.is_plain_standard());
+        // The fields as the `u128` reads them, over varied payloads of
+        // type 1 (each call field in and out of the hash range).
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        for k in 0..20_000u32 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let mut bits = (u128::from(x) << 64 | u128::from(x.rotate_left(29))) & PAYLOAD_MASK;
+            bits = bits & !7 | 1;
+            let near = |c: u128| u128::from(NTOKENS - 2 + (c as u32 % 4) * (MAX22 / 2 + 1));
+            if k % 3 == 0 {
+                bits = bits & !(0xfff_ffff << 49) | near(bits >> 30) << 49;
+            }
+            if k % 5 == 0 {
+                bits = bits & !(0xfff_ffff << 20) | near(bits >> 40) << 20;
+            }
+            let field = |shift: u32, width: u32| ((bits >> shift) & ((1 << width) - 1)) as u32;
+            let hashed = |c28: u32| (NTOKENS..NTOKENS + MAX22).contains(&c28);
+            let want = !hashed(field(49, 28))
+                && field(48, 1) == 0
+                && !hashed(field(20, 28))
+                && field(19, 1) == 0;
+            assert_eq!(
+                Payload::from_bits(bits).unwrap().is_plain_standard(),
+                want,
+                "{bits:x}"
+            );
+        }
     }
 
     #[test]

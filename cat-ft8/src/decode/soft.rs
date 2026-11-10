@@ -28,11 +28,23 @@
 //! not erased) equals a target, which sets the reliability scale belief
 //! propagation sees. The mean magnitude is used rather than the standard
 //! deviation, so no square root is needed.
+//!
+//! Two metrics take a tone's value from its interpolated levels: the
+//! logarithm of its linear power ([`soft_bits_at`], every candidate), and
+//! its linear amplitude ([`soft_bits_amplitude_at`], the second attempt on
+//! a candidate the first failed on: [`DecodeConfig::retry`]). The
+//! logarithm compresses a strong neighbour's leakage, which the amplitude
+//! does not; the amplitude keeps the weak and spread signals' tones apart
+//! where the logarithm of a faded symbol's noise does not. Both read
+//! tables of the level (no square root or logarithm of a level at run
+//! time) and add the same products in the same order.
+//!
+//! [`DecodeConfig::retry`]: super::DecodeConfig::retry
 
 use super::frontend::Spectrogram;
 use super::math::{log2_power, SCALAR_FORMS};
 use super::sync::Candidate;
-use super::tables::LEVEL_POWER;
+use super::tables::{LEVEL_AMPLITUDE, LEVEL_POWER};
 use crate::ldpc::N;
 use crate::symbols::{data_index, DATA_SYMBOLS, GRAY_UNMAP};
 use crate::SYMBOL_COUNT;
@@ -58,8 +70,8 @@ const ONES: [u8; 3] = {
 /// Soft bits for a candidate: `llr[i]` for codeword bit `i` (positive
 /// favours 0), scaled so the mean magnitude of the bits that are not
 /// erased is `target`. Returns the number of erased symbols. (The
-/// decoder uses [`soft_bits_at`]; this grid form is kept for tests and
-/// measurement.)
+/// decoder takes [`soft_bits_at`]'s soft bits; this grid form is kept for
+/// tests and measurement.)
 #[cfg(any(test, feature = "profile"))]
 pub fn soft_bits(
     spec: &Spectrogram<'_>,
@@ -147,18 +159,20 @@ pub(crate) fn straddle(i: i32, f: f32) -> [(i32, f32); 2] {
     }
 }
 
-/// The power of `tone` for the symbol centred on row `centre`,
+/// The linear value of `tone` for the symbol centred on row `centre`,
 /// interpolated with the row and bin weights `rows` (offsets from
-/// `centre`) and `bins` (base bins); `None` if no row of non-zero weight
-/// is filled.
+/// `centre`) and `bins` (base bins), each level's value from `table` (its
+/// power, [`LEVEL_POWER`], or its amplitude, [`LEVEL_AMPLITUDE`]); `None`
+/// if no row of non-zero weight is filled.
 #[inline]
-pub(crate) fn interpolated_tone_power(
+pub(crate) fn interpolated_tone(
     spec: &Spectrogram<'_>,
     centre: i32,
     rows: &[(i32, f32); 2],
     bins: &[(i32, f32); 2],
     tone: u8,
     stored: i32,
+    table: &[f32; 256],
 ) -> Option<f32> {
     let mut p = 0.0f32;
     let mut any = false;
@@ -174,7 +188,7 @@ pub(crate) fn interpolated_tone_power(
         for &(b, wb) in bins.iter() {
             let bin = b + 2 * i32::from(tone);
             if (0..stored).contains(&bin) {
-                p += wr * wb * level_power(u32::from(levels[bin as usize]));
+                p += wr * wb * table[usize::from(levels[bin as usize])];
             }
         }
     }
@@ -182,8 +196,8 @@ pub(crate) fn interpolated_tone_power(
 }
 
 /// The levels of the rows `rows` (offsets from `centre`, with their
-/// weights) that [`interpolated_tone_power`] reads: `None` for a row of
-/// zero weight, before the first row or not filled.
+/// weights) that [`interpolated_tone`] reads: `None` for a row of zero
+/// weight, before the first row or not filled.
 #[inline(always)]
 fn row_levels<'a>(
     spec: &'a Spectrogram<'_>,
@@ -202,16 +216,16 @@ fn row_levels<'a>(
     [levels(rows[0]), levels(rows[1])]
 }
 
-/// [`interpolated_tone_power`] from the rows' levels [`row_levels`] took,
-/// at least one of them present: the same products, added in the same
-/// order.
+/// [`interpolated_tone`] from the rows' levels [`row_levels`] took, at
+/// least one of them present: the same products, added in the same order.
 #[inline(always)]
-fn tone_power_of(
+fn tone_of(
     levels: &[Option<&[u8]>; 2],
     rows: &[(i32, f32); 2],
     bins: &[(i32, f32); 2],
     tone: u8,
     stored: i32,
+    table: &[f32; 256],
 ) -> f32 {
     let mut p = 0.0f32;
     for (&(_, wr), found) in rows.iter().zip(levels) {
@@ -221,17 +235,28 @@ fn tone_power_of(
         for &(b, wb) in bins.iter() {
             let bin = b + 2 * i32::from(tone);
             if (0..stored).contains(&bin) {
-                p += wr * wb * level_power(u32::from(row[bin as usize]));
+                p += wr * wb * table[usize::from(row[bin as usize])];
             }
         }
     }
     p
 }
 
+/// A tone's value from its interpolated linear value `p`: `p` itself (the
+/// amplitude) or the logarithm of the power.
+#[inline(always)]
+fn tone_value(p: f32, amplitude: bool) -> f32 {
+    if amplitude {
+        p
+    } else {
+        log2_power(p)
+    }
+}
+
 /// The tone values of the symbol centred on row `centre` into `v`, from
 /// its two rows looked up once ([`row_levels`]) for its eight tones
-/// ([`tone_power_of`]); false (the symbol erased) if neither row is
-/// present.
+/// ([`tone_of`]), under the metric `(table, amplitude)`; false (the symbol
+/// erased) if neither row is present.
 #[inline(always)]
 fn symbol_from_rows_once(
     spec: &Spectrogram<'_>,
@@ -239,6 +264,7 @@ fn symbol_from_rows_once(
     rows: &[(i32, f32); 2],
     bins: &[(i32, f32); 2],
     stored: i32,
+    (table, amplitude): (&[f32; 256], bool),
     v: &mut [f32; 8],
 ) -> bool {
     let levels = row_levels(spec, centre, rows);
@@ -246,7 +272,32 @@ fn symbol_from_rows_once(
         return false;
     }
     for (t, x) in v.iter_mut().enumerate() {
-        *x = log2_power(tone_power_of(&levels, rows, bins, t as u8, stored));
+        *x = tone_value(
+            tone_of(&levels, rows, bins, t as u8, stored, table),
+            amplitude,
+        );
+    }
+    true
+}
+
+/// The tone values of the symbol centred on row `centre` into `v`, each
+/// tone's rows looked up for it ([`interpolated_tone`]), under the metric
+/// `(table, amplitude)`; false (the symbol erased) if no row is present.
+#[inline(always)]
+fn symbol_by_tone(
+    spec: &Spectrogram<'_>,
+    centre: i32,
+    rows: &[(i32, f32); 2],
+    bins: &[(i32, f32); 2],
+    stored: i32,
+    (table, amplitude): (&[f32; 256], bool),
+    v: &mut [f32; 8],
+) -> bool {
+    for (t, x) in v.iter_mut().enumerate() {
+        match interpolated_tone(spec, centre, rows, bins, t as u8, stored, table) {
+            Some(p) => *x = tone_value(p, amplitude),
+            None => return false,
+        }
     }
     true
 }
@@ -263,6 +314,10 @@ fn symbol_from_rows_once(
 /// before: with the rows once the Cortex-A76's host slot took 0.35% more
 /// time and its small slot 0.67% more (findings O35). A per-target
 /// choice, not a vector/scalar split: neither form needs a vector unit.
+/// (The decoder calls the function both metrics share; this and
+/// [`soft_bits_amplitude_at`] are kept for tests and measurement.)
+#[cfg(any(test, feature = "profile"))]
+#[inline]
 pub fn soft_bits_at(
     spec: &Spectrogram<'_>,
     candidate: &Candidate,
@@ -271,22 +326,64 @@ pub fn soft_bits_at(
     target: f32,
     llr: &mut [f32; N],
 ) -> usize {
+    soft_bits_by_metric(spec, candidate, frac_row, frac_bin, target, llr, false)
+}
+
+/// Soft bits as [`soft_bits_at`], with each tone's value its interpolated
+/// linear amplitude rather than the logarithm of its power: the same rows,
+/// bins and weights, the products added in the same order, each level's
+/// amplitude from a table (`f32` products and sums only; no square root).
+/// The second attempt's metric ([`DecodeConfig::retry`]). Both forms of
+/// [`soft_bits_at`] (rows looked up once a symbol or once a tone) apply,
+/// on the same targets.
+///
+/// [`DecodeConfig::retry`]: super::DecodeConfig::retry
+#[cfg(any(test, feature = "profile"))]
+#[inline]
+pub fn soft_bits_amplitude_at(
+    spec: &Spectrogram<'_>,
+    candidate: &Candidate,
+    frac_row: f32,
+    frac_bin: f32,
+    target: f32,
+    llr: &mut [f32; N],
+) -> usize {
+    soft_bits_by_metric(spec, candidate, frac_row, frac_bin, target, llr, true)
+}
+
+/// [`soft_bits_at`] or, with `amplitude`, [`soft_bits_amplitude_at`].
+/// One function for both, called with the metric chosen at run time and
+/// kept out of line, so that the decoder holds one copy (a copy for each
+/// cost the Cortex-M33 image about 1.1 KB of flash, and the one copy
+/// inlined about 250 bytes more than out of line); the metric costs a
+/// table address and one test a tone.
+#[inline(never)]
+pub(crate) fn soft_bits_by_metric(
+    spec: &Spectrogram<'_>,
+    candidate: &Candidate,
+    frac_row: f32,
+    frac_bin: f32,
+    target: f32,
+    llr: &mut [f32; N],
+    amplitude: bool,
+) -> usize {
     let stored = spec.band().stored_bins() as i32;
     let rows = straddle(0, frac_row);
     let bins = straddle(i32::from(candidate.base), frac_bin);
+    let table = if amplitude {
+        &LEVEL_AMPLITUDE
+    } else {
+        &LEVEL_POWER
+    };
+    let metric = (table, amplitude);
     fill_and_scale(target, llr, |k, v| {
         let centre = i32::from(candidate.start_row) + 2 * k as i32;
-        // The per-target choice in the doc above.
+        // The per-target choice in [`soft_bits_at`]'s doc.
         if SCALAR_FORMS {
-            return symbol_from_rows_once(spec, centre, &rows, &bins, stored, v);
+            symbol_from_rows_once(spec, centre, &rows, &bins, stored, metric, v)
+        } else {
+            symbol_by_tone(spec, centre, &rows, &bins, stored, metric, v)
         }
-        for (t, x) in v.iter_mut().enumerate() {
-            match interpolated_tone_power(spec, centre, &rows, &bins, t as u8, stored) {
-                Some(p) => *x = log2_power(p),
-                None => return false,
-            }
-        }
-        true
     })
 }
 
@@ -295,6 +392,7 @@ mod tests {
     extern crate std;
 
     use std::vec;
+    use std::vec::Vec;
 
     use super::*;
     use crate::decode::frontend::Band;
@@ -353,6 +451,45 @@ mod tests {
         assert!((mean - 4.0).abs() < 1e-3, "{mean}");
     }
 
+    /// The amplitude metric, on the same clean signal: every sign right and
+    /// the same scale; each level's amplitude squared is its power.
+    #[test]
+    fn the_amplitude_metric_gives_every_sign_right() {
+        let msg = "CQ K1ABC FN42";
+        let mut slot = empty_slot();
+        let cand = Candidate {
+            score: 0,
+            start_row: 9,
+            base: 400,
+        };
+        add_signal(
+            &mut slot,
+            &symbols_of(msg),
+            (32 + 400) as f32 * 3.125,
+            dt_of(9),
+            0.3,
+        );
+        add_noise(&mut slot, 0.001, 4);
+        let mut built = Built::new(Band::DEFAULT);
+        let (llr, erased) = built.with(&slot, |spec| {
+            let mut llr = [9.0f32; N];
+            let erased = soft_bits_amplitude_at(spec, &cand, 0.0, 0.0, 4.0, &mut llr);
+            (llr, erased)
+        });
+        assert_eq!(erased, 0);
+        let cw = codeword_of(msg);
+        for (i, &l) in llr.iter().enumerate() {
+            let bit = if l > 0.0 { 0 } else { 1 };
+            assert!(l != 0.0 && bit == cw.bit(i), "bit {i}: {l}");
+        }
+        let mean = llr.iter().map(|x| x.abs()).sum::<f32>() / N as f32;
+        assert!((mean - 4.0).abs() < 1e-3, "{mean}");
+        for v in 0..=255 {
+            let (a, p) = (LEVEL_AMPLITUDE[v as usize], level_power(v));
+            assert!((a * a - p).abs() <= 1e-6 * p, "level {v}: {a}² against {p}");
+        }
+    }
+
     #[test]
     fn symbols_outside_the_rows_are_erasures() {
         let msg = "K1ABC W9XYZ -11";
@@ -407,14 +544,15 @@ mod tests {
         });
     }
 
-    /// [`soft_bits_at`] and its two forms, each symbol's rows looked up once
-    /// ([`symbol_from_rows_once`], with its own erasure) and once a tone,
-    /// give the same soft bits bit for bit and erase the same symbols, on
-    /// any host: row offsets either side of the grid and on it (a row
-    /// of zero weight), symbols' rows before the first and past the last
-    /// filled one (one of a symbol's two rows present, or none), base bins
-    /// at both edges of the band and inside it, odd and even, in a full and
-    /// a part slot.
+    /// [`soft_bits_at`] and [`soft_bits_amplitude_at`], each in its two
+    /// forms, each symbol's rows looked up once ([`symbol_from_rows_once`],
+    /// with its own erasure) and once a tone, give the same soft bits bit for
+    /// bit and erase the same symbols, on any host: row offsets either side
+    /// of the grid and on it (a row of zero weight), symbols' rows before
+    /// the first and past the last filled one (one of a symbol's two rows
+    /// present, or none), base bins at both edges of the band and inside it,
+    /// odd and even, in a full and a part slot. The two metrics erase the
+    /// same symbols.
     #[test]
     fn soft_bits_with_rows_looked_up_once_equal_those_looked_up_a_tone() {
         let mut slot = empty_slot();
@@ -429,62 +567,94 @@ mod tests {
         for samples in [crate::SLOT_SAMPLES, 50_000] {
             let mut built = Built::new(Band::DEFAULT);
             built.with(&slot[..samples], |spec| {
-                let stored = spec.band().stored_bins() as i32;
-                let filled = spec.rows_filled() as i32;
-                // Data symbols' rows before the first row and past the last
-                // filled: the first data symbol's centre from −3 to 3, and
-                // the last's from 3 before the last filled row to 3 past it.
-                let mut data = (0..SYMBOL_COUNT).filter(|&k| data_index(k).is_some());
-                let first = 2 * data.next().unwrap() as i32;
-                let last = 2 * data.next_back().unwrap() as i32;
-                let starts = (-3..4).map(|c| c - first);
-                let ends = (-3..4).map(|c| filled - 1 + c - last);
-                let (mut least, mut most) = (usize::MAX, 0);
-                for start_row in starts.chain(ends) {
-                    for frac_row in [-0.5f32, -0.2, 0.0, 0.3, 0.5] {
-                        for base in [0, 1, 300, 301, stored - 16, stored - 15, stored - 1] {
-                            for frac_bin in [-0.5f32, 0.0, 0.25, 0.5] {
-                                let cand = Candidate {
-                                    score: 0,
-                                    start_row: start_row as i16,
-                                    base: base as u16,
-                                };
-                                let mut llr = [9.0f32; N];
-                                let erased =
-                                    soft_bits_at(spec, &cand, frac_row, frac_bin, 4.0, &mut llr);
-                                let got = (erased, llr.map(f32::to_bits));
-                                let (rows, bins) =
-                                    (straddle(0, frac_row), straddle(base, frac_bin));
-                                let a_tone = |centre: i32, v: &mut [f32; 8]| {
-                                    for (t, x) in v.iter_mut().enumerate() {
-                                        let tone = t as u8;
-                                        match interpolated_tone_power(
-                                            spec, centre, &rows, &bins, tone, stored,
-                                        ) {
-                                            Some(p) => *x = log2_power(p),
-                                            None => return false,
-                                        }
-                                    }
-                                    true
-                                };
-                                let once = |centre: i32, v: &mut [f32; 8]| {
-                                    symbol_from_rows_once(spec, centre, &rows, &bins, stored, v)
-                                };
-                                let want = soft_bits_by(start_row, a_tone);
-                                let at = std::format!(
-                                    "row {start_row} {frac_row}, bin {base} {frac_bin}"
-                                );
-                                assert_eq!(soft_bits_by(start_row, once), want, "{at}");
-                                assert_eq!(got, want, "{at}");
-                                (least, most) = (least.min(want.0), most.max(want.0));
-                            }
-                        }
-                    }
-                }
+                let power = forms_agree(spec, false);
+                let amplitude = forms_agree(spec, true);
+                assert_eq!(power.erased, amplitude.erased);
+                assert_ne!(power.bits, amplitude.bits);
                 // Symbols erased at some start rows and not at others.
+                let least = power.erased.iter().min().unwrap();
+                let most = power.erased.iter().max().unwrap();
                 assert!(least < most, "{least} to {most} erased");
             });
         }
+    }
+
+    /// What [`forms_agree`] saw: the erased symbols and the soft bits' bits
+    /// at every position it tried, in order.
+    struct Seen {
+        erased: Vec<usize>,
+        bits: Vec<[u32; N]>,
+    }
+
+    /// The test above for one metric (`amplitude`: [`soft_bits_amplitude_at`],
+    /// otherwise [`soft_bits_at`]) on `spec`: both forms against the
+    /// function the decoder calls, at every position it tries.
+    fn forms_agree(spec: &Spectrogram<'_>, amplitude: bool) -> Seen {
+        let table = if amplitude {
+            &LEVEL_AMPLITUDE
+        } else {
+            &LEVEL_POWER
+        };
+        let stored = spec.band().stored_bins() as i32;
+        let filled = spec.rows_filled() as i32;
+        // Data symbols' rows before the first row and past the last
+        // filled: the first data symbol's centre from −3 to 3, and
+        // the last's from 3 before the last filled row to 3 past it.
+        let mut data = (0..SYMBOL_COUNT).filter(|&k| data_index(k).is_some());
+        let first = 2 * data.next().unwrap() as i32;
+        let last = 2 * data.next_back().unwrap() as i32;
+        let starts = (-3..4).map(|c| c - first);
+        let ends = (-3..4).map(|c| filled - 1 + c - last);
+        let mut seen = Seen {
+            erased: Vec::new(),
+            bits: Vec::new(),
+        };
+        for start_row in starts.chain(ends) {
+            for frac_row in [-0.5f32, -0.2, 0.0, 0.3, 0.5] {
+                for base in [0, 1, 300, 301, stored - 16, stored - 15, stored - 1] {
+                    for frac_bin in [-0.5f32, 0.0, 0.25, 0.5] {
+                        let cand = Candidate {
+                            score: 0,
+                            start_row: start_row as i16,
+                            base: base as u16,
+                        };
+                        let mut llr = [9.0f32; N];
+                        let erased = if amplitude {
+                            soft_bits_amplitude_at(spec, &cand, frac_row, frac_bin, 4.0, &mut llr)
+                        } else {
+                            soft_bits_at(spec, &cand, frac_row, frac_bin, 4.0, &mut llr)
+                        };
+                        let got = (erased, llr.map(f32::to_bits));
+                        let (rows, bins) = (straddle(0, frac_row), straddle(base, frac_bin));
+                        let a_tone = |centre: i32, v: &mut [f32; 8]| {
+                            for (t, x) in v.iter_mut().enumerate() {
+                                let tone = t as u8;
+                                match interpolated_tone(
+                                    spec, centre, &rows, &bins, tone, stored, table,
+                                ) {
+                                    Some(p) => *x = if amplitude { p } else { log2_power(p) },
+                                    None => return false,
+                                }
+                            }
+                            true
+                        };
+                        let once = |centre: i32, v: &mut [f32; 8]| {
+                            let metric = (table, amplitude);
+                            symbol_from_rows_once(spec, centre, &rows, &bins, stored, metric, v)
+                        };
+                        let want = soft_bits_by(start_row, a_tone);
+                        let at = std::format!(
+                            "amplitude {amplitude}, row {start_row} {frac_row}, bin {base} {frac_bin}"
+                        );
+                        assert_eq!(soft_bits_by(start_row, once), want, "{at}");
+                        assert_eq!(got, want, "{at}");
+                        seen.erased.push(want.0);
+                        seen.bits.push(want.1);
+                    }
+                }
+            }
+        }
+        seen
     }
 
     /// Soft bits as [`soft_bits_at`] makes them, with each symbol's tone

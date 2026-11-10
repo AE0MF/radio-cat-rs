@@ -239,7 +239,7 @@ fn signals_decode_with_their_fields() {
         report.decoded
             + report.duplicates
             + report.all_zero_rejected
-            + report.crc_failed
+            + report.last_attempt_crc_failed
             + report.not_converged
     );
     let entries = list.finish_payloads();
@@ -886,7 +886,14 @@ fn staged_decoding_reports_its_stages_and_gives_the_same_result() {
     }
     assert_eq!(
         Stage::ALL.map(Stage::name),
-        ["refine", "soft_bits", "belief_propagation", "osd", "snr"]
+        [
+            "refine",
+            "soft_bits",
+            "belief_propagation",
+            "osd",
+            "second_attempt",
+            "snr"
+        ]
     );
 }
 
@@ -969,6 +976,7 @@ fn summed(per: &[PassReport]) -> DecodeReport {
         t.duplicates += r.duplicates;
         t.all_zero_rejected += r.all_zero_rejected;
         t.crc_failed += r.crc_failed;
+        t.last_attempt_crc_failed += r.last_attempt_crc_failed;
         t.not_converged += r.not_converged;
     }
     t
@@ -1746,31 +1754,474 @@ fn an_osd_decode_carries_belief_propagations_rounds() {
         let r = dec.decode_candidate_staged(i, &mut scratch, |st| ran |= st == Stage::Osd);
         if let (true, Some(Ok(d))) = (ran, r) {
             assert_eq!(d.rounds, max_rounds, "candidate {i}");
-            assert_eq!(scratch.last_rounds(), max_rounds);
+            assert_eq!(scratch.last_rounds(), u16::from(max_rounds));
             osd_decodes += 1;
         }
     }
     assert!(osd_decodes >= 1);
 }
 
-/// A decode's word holds its sync score above its flags: any score within
-/// the bound reads back, negative ones too, whatever the flags.
+/// A decode's word holds its sync score and flags: any score within the
+/// bound reads back, negative ones too, and the flags do not show in it.
 #[test]
 fn a_decode_keeps_its_score_beside_its_flags() {
     for score in [0, 1, -1, 9_732, -sync::MAX_SCORE, sync::MAX_SCORE] {
-        for flags in [0, 1, 0x80, 0xff] {
+        for flags in [0, TIER2, CONFIRMED, TIER2 | CONFIRMED] {
             let d = Decode {
                 score_flags: Decode::score_and(score, flags),
                 ..Decode::EMPTY
             };
             assert_eq!(d.score(), score);
+            assert_eq!(d.tier2(), flags & TIER2 != 0);
+            assert_eq!(d.confirmed(), flags & CONFIRMED != 0);
         }
     }
     let d = Decode {
-        score_flags: Decode::score_and(-17, 0),
+        score_flags: Decode::score_and(-17, TIER2),
         ..Decode::EMPTY
     };
     let text = std::format!("{d:?}");
-    assert!(text.contains("score: -17"), "{text}");
-    assert_eq!(Decode::EMPTY.score(), 0);
+    assert!(
+        text.contains("score: -17") && text.contains("tier2: true"),
+        "{text}"
+    );
+    assert!(!Decode::EMPTY.tier2() && Decode::EMPTY.score() == 0);
+}
+
+/// Soft bits whose hard decisions are `message`'s codeword with `flips`
+/// of its bits wrong, the wrong ones the least reliable: OSD-1's order-0
+/// codeword is the message's, `flips` bits away.
+fn llr_with_flips(message: &str, flips: usize) -> [f32; N] {
+    let a91 = crate::crc::append_crc(&crate::pack(message, &mut CallTable::<4>::new()).unwrap());
+    let cw = crate::ldpc::encode(a91);
+    let mut llr = [0.0f32; N];
+    for (i, x) in llr.iter_mut().enumerate() {
+        *x = if cw.bit(i) == 0 { 4.0 } else { -4.0 };
+    }
+    // Spread over the codeword (every seventh bit), each at a small
+    // magnitude.
+    for k in 0..flips {
+        let i = (7 * k) % N;
+        llr[i] = -llr[i].signum() * (0.25 + 0.001 * k as f32);
+    }
+    llr
+}
+
+/// The two tiers: the first attempt accepts the first tier only; the
+/// second attempt also the second, for a plain standard message only, and
+/// nothing beyond it.
+#[test]
+fn osd_accepts_the_second_tier_on_the_second_attempt_only() {
+    let cfg = OsdConfig::new(10, 21).with_tier2(31);
+    let mut scratch = Box::new(OsdScratch::new());
+    let mut run = |message: &str, flips: usize, cfg: OsdConfig, second: bool| {
+        osd_decode(
+            &llr_with_flips(message, flips),
+            &mut scratch,
+            30,
+            cfg,
+            second,
+        )
+        .map(|d| (d.hard_errors, d.tier2))
+    };
+    for second in [false, true] {
+        assert_eq!(run("CQ K1ABC FN42", 21, cfg, second), Some((21, false)));
+    }
+    assert_eq!(run("CQ K1ABC FN42", 22, cfg, false), None);
+    assert_eq!(run("CQ K1ABC FN42", 22, cfg, true), Some((22, true)));
+    assert_eq!(run("K1ABC W9XYZ -11", 31, cfg, true), Some((31, true)));
+    assert_eq!(run("K1ABC W9XYZ -11", 32, cfg, true), None);
+    // No second tier as `new` sets it.
+    assert_eq!(run("CQ K1ABC FN42", 22, OsdConfig::new(10, 21), true), None);
+    // Hashed or suffixed calls, or another type, only in the first tier.
+    for message in [
+        "<PJ4/K1ABC> W9XYZ -11",
+        "K1ABC/R W9XYZ FN42",
+        "TNX BOB 73 GL",
+    ] {
+        assert_eq!(run(message, 21, cfg, true), Some((21, false)), "{message}");
+        assert_eq!(run(message, 25, cfg, true), None, "{message}");
+    }
+}
+
+/// A seeded −19 dB signal the first attempt does not decode in one pass;
+/// the second attempt does, by belief propagation, reported as its own
+/// stage; with no candidate in its range (`retry` 0) the result is the
+/// decoder's without it.
+#[test]
+fn the_second_attempt_recovers_what_the_first_missed() {
+    let mut s = empty_slot();
+    add_signal(
+        &mut s,
+        &symbols_of("CQ K1ABC FN42"),
+        1_234.5,
+        0.1,
+        amplitude_for(-19.0),
+    );
+    add_noise(&mut s, NOISE_RMS, 114);
+    let base = DecodeConfig::HOST.with_passes(1).with_osd(None);
+    let run = |config: DecodeConfig| {
+        let mut b = Bufs::new(Band::DEFAULT);
+        let mut dec = b.decoder(config);
+        dec.feed(&s);
+        let mut store = [Decode::EMPTY; 8];
+        let mut list = DecodeList::new(&mut store);
+        let mut scratch = Box::new(CandidateScratch::new());
+        let report = dec.decode(&mut scratch, &mut list);
+        let mut second = 0;
+        for i in 0..report.candidates_kept {
+            dec.decode_candidate_staged(i, &mut scratch, |st| {
+                second += usize::from(st == Stage::SecondAttempt);
+            });
+        }
+        let found = list.finish_payloads().to_vec();
+        (texts(&list), found, report, second)
+    };
+    let (none, _, r0, s0) = run(base);
+    assert!(none.is_empty(), "{none:?}");
+    assert_eq!(s0, 0);
+    let (off, _, r_off, s_off) = run(base.with_retry(0));
+    assert_eq!((off, r_off, s_off), (none, r0, 0));
+    let (on, found, r1, s1) = run(base.with_retry(10));
+    assert_eq!(on, ["CQ K1ABC FN42"]);
+    assert!(!found[0].tier2());
+    // The second attempt ran on each of the first ten but the decode.
+    assert_eq!(s1, r1.candidates_kept.min(10));
+}
+
+/// A candidate the first attempt decodes is decoded the same with the
+/// second attempt on (any OSD-1 of the first attempt included), and
+/// every stage is reported in order: the second attempt runs on a failed
+/// candidate within `retry` only, OSD-1 once after each attempt it runs
+/// on (within its candidates).
+#[test]
+fn the_first_attempt_is_untouched_and_the_stages_are_in_order() {
+    // Beyond OSD-1's ten, so that some candidates get the second attempt
+    // without OSD-1.
+    const RETRY: u16 = 20;
+    let (crowd, _) = crowded_slot(20, 3);
+    for slot in [busy_slot(4), crowd] {
+        let osd = OsdConfig::new(10, 21).with_tier2(31);
+        let configs = [
+            DecodeConfig::HOST.with_osd(None),
+            DecodeConfig::HOST.with_osd(Some(osd)),
+            DecodeConfig::HOST.with_osd(Some(osd)).with_retry(RETRY),
+        ];
+        let mut bufs = configs.map(|_| Bufs::new(Band::DEFAULT));
+        let mut decs: Vec<Decoder<'_>> = bufs
+            .iter_mut()
+            .zip(configs)
+            .map(|(b, c)| b.decoder(c))
+            .collect();
+        let mut kept = Vec::new();
+        for d in decs.iter_mut() {
+            d.feed(&slot);
+            kept.push(d.find_candidates().kept);
+        }
+        assert!(kept.iter().all(|&k| k == kept[0]));
+        let mut scratch = Box::new(CandidateScratch::new());
+        let mut retried = 0;
+        for i in 0..kept[0] {
+            let bp = decs[0].decode_candidate(i, &mut scratch).unwrap();
+            let first = decs[1].decode_candidate(i, &mut scratch).unwrap();
+            let mut stages = Vec::new();
+            let got = decs[2]
+                .decode_candidate_staged(i, &mut scratch, |st| stages.push(st))
+                .unwrap();
+            let mut want = vec![Stage::Refine, Stage::SoftBits, Stage::BeliefPropagation];
+            if bp.is_err() && i < 10 {
+                want.push(Stage::Osd);
+            }
+            if first.is_ok() {
+                assert_eq!(got, first, "candidate {i}");
+            } else if i < RETRY.into() {
+                want.push(Stage::SecondAttempt);
+                retried += 1;
+                // OSD-1 after the second attempt's belief propagation
+                // fails: always when nothing decodes; a decode may be
+                // either's.
+                let osd_after = stages.get(want.len()) == Some(&Stage::Osd);
+                assert!(i < 10 || !osd_after, "candidate {i}");
+                if got.is_err() && i < 10 || osd_after {
+                    want.push(Stage::Osd);
+                }
+            } else {
+                assert_eq!(got, first, "candidate {i}");
+            }
+            if got.is_ok() {
+                want.push(Stage::Snr);
+            }
+            assert_eq!(stages, want, "candidate {i}");
+        }
+        assert!(retried >= 2, "{retried}");
+    }
+}
+
+/// Entries for the list tests: payload `p`, candidate `c`, tier 2 or not.
+fn entry(p: u128, c: u16, tier2: bool, freq_hz: f32) -> Decode {
+    Decode {
+        payload: Payload::from_bits(p).unwrap(),
+        candidate: c,
+        freq_hz,
+        score_flags: Decode::score_and(c.into(), if tier2 { TIER2 } else { 0 }),
+        ..Decode::EMPTY
+    }
+}
+
+/// A tier-2 entry is confirmed by a later decode of its payload that is
+/// not tier 2: that decode takes its place (its candidate index and
+/// position kept), counted as a duplicate; one of an earlier pass is
+/// marked for subtraction. Neither another tier-2 decode nor a decode of
+/// an entry not of tier 2 changes anything.
+#[test]
+fn a_later_decode_confirms_a_tier_2_entry() {
+    let mut store = [Decode::EMPTY; 8];
+    let mut list = DecodeList::new(&mut store);
+    list.push(0, &Ok(entry(1, 0, true, 100.0))).unwrap();
+    list.push(1, &Ok(entry(2, 1, false, 200.0))).unwrap();
+    list.push(2, &Ok(entry(3, 2, true, 300.0))).unwrap();
+    // Within the pass: confirmed, not marked (the pass's own entries are
+    // subtracted with it).
+    list.push(3, &Ok(entry(3, 3, false, 301.0))).unwrap();
+    let e = list.finish_payloads()[2];
+    assert_eq!(
+        (e.candidate, e.freq_hz, e.tier2(), e.confirmed()),
+        (2, 301.0, false, false)
+    );
+    assert_eq!(e.score(), 3);
+    list.next_pass();
+    // A tier-2 duplicate leaves it; a decode of an entry not of tier 2 too.
+    list.push(0, &Ok(entry(1, 0, true, 101.0))).unwrap();
+    list.push(1, &Ok(entry(2, 1, false, 201.0))).unwrap();
+    assert_eq!(list.finish_payloads()[0], entry(1, 0, true, 100.0));
+    assert_eq!(list.finish_payloads()[1], entry(2, 1, false, 200.0));
+    // An earlier pass's tier-2 entry: confirmed and marked.
+    list.push(2, &Ok(entry(1, 2, false, 102.0))).unwrap();
+    let e = list.finish_payloads()[0];
+    assert_eq!(
+        (e.candidate, e.freq_hz, e.tier2(), e.confirmed()),
+        (0, 102.0, false, true)
+    );
+    assert_eq!(list.len(), 3);
+    assert_eq!((list.tally.duplicates, list.tally.earlier), (4, 3));
+    // The mark is the list's, not the decode's: equal to the same decode
+    // unmarked.
+    let mut plain = entry(1, 2, false, 102.0);
+    plain.candidate = 0;
+    assert_eq!(e, plain);
+    // A new decode of this pass, one of tier 2, then what the pass leaves
+    // to subtract: this pass's decode not of tier 2, then the confirmed
+    // earlier entry.
+    list.push(3, &Ok(entry(4, 3, false, 400.0))).unwrap();
+    list.push(4, &Ok(entry(5, 4, true, 500.0))).unwrap();
+    let due: Vec<f32> = list.to_subtract().map(|d| d.freq_hz).collect();
+    assert_eq!(due, [400.0, 102.0]);
+    // The next pass ends that set: the mark is cleared, and the tier-2
+    // entry is still not due.
+    list.next_pass();
+    assert!(list.finish_payloads().iter().all(|d| !d.confirmed()));
+    assert_eq!(list.to_subtract().count(), 0);
+}
+
+/// [`Decoder::decode_further_passes`] after a pass 1 that listed a
+/// decode marked tier 2 and one not: only the second is subtracted, so
+/// pass 2 finds the first signal again by belief propagation, which
+/// confirms it; the confirmed entry is subtracted before pass 3, which
+/// then finds nothing. An entry never confirmed is never subtracted.
+#[test]
+fn a_tier_2_decode_is_subtracted_only_once_confirmed() {
+    let mut s = empty_slot();
+    let sent_text = "CQ K1ABC FN42";
+    add_signal(
+        &mut s,
+        &symbols_of(sent_text),
+        1_234.5,
+        0.1,
+        amplitude_for(-6.0),
+    );
+    add_signal(
+        &mut s,
+        &symbols_of("K1ABC W9XYZ -11"),
+        2_034.5,
+        -0.2,
+        amplitude_for(-10.0),
+    );
+    add_noise(&mut s, NOISE_RMS, 41);
+    let config = DecodeConfig::HOST.with_lone_decode_min_snr(None);
+    let sent = crate::pack(sent_text, &mut NoHashes).unwrap().bits();
+    let run = |payload: u128| {
+        let mut b = Bufs::new(Band::DEFAULT);
+        let mut dec = b.decoder(config);
+        dec.feed(&s);
+        let mut store = [Decode::EMPTY; 8];
+        let mut list = DecodeList::new(&mut store);
+        let mut scratch = Box::new(CandidateScratch::new());
+        let kept = dec.find_candidates().kept;
+        // Pass 1 as if its decode of the first signal were of tier 2 (the
+        // decode's own frequency and time, so its subtraction would remove
+        // it), its other decodes of that signal failures.
+        let mut first = dec.decode_candidate(0, &mut scratch).unwrap().unwrap();
+        assert_eq!(first.payload.bits(), sent);
+        first.payload = Payload::from_bits(payload).unwrap();
+        first.score_flags |= TIER2;
+        list.push(0, &Ok(first)).unwrap();
+        for i in 1..kept {
+            let r = match dec.decode_candidate(i, &mut scratch).unwrap() {
+                Ok(d) if d.payload.bits() == sent => Err(BpFailure::NotConverged),
+                r => r,
+            };
+            list.push(i, &r).unwrap();
+        }
+        assert_eq!(list.len(), 2);
+        let mut audio = s.clone();
+        let mut per = Vec::new();
+        let report =
+            dec.decode_further_passes_staged(&mut audio, 0, &mut scratch, &mut list, |e| {
+                if let PassEvent::Done(r) = e {
+                    per.push(*r);
+                }
+                ControlFlow::Continue(())
+            });
+        (list.finish_payloads().to_vec(), report, per)
+    };
+    let (list, report, per) = run(sent);
+    assert_eq!(list.len(), 2);
+    assert!(list.iter().all(|d| !d.tier2() && !d.confirmed()));
+    assert_eq!(per.iter().map(|p| p.subtracted).collect::<Vec<_>>(), [1, 1]);
+    assert_eq!((report.passes_run, report.subtracted), (3, 2));
+    assert_eq!(per[0].earlier_duplicates, 1);
+    assert_eq!(per[1].report.decoded, 0);
+    // Another payload, which no pass decodes: listed, never subtracted;
+    // pass 2 adds the first signal itself, subtracted before pass 3.
+    let other = crate::pack("K1ABC W9XYZ R-07", &mut NoHashes)
+        .unwrap()
+        .bits();
+    let (list, report, per) = run(other);
+    assert_eq!(list.len(), 3);
+    assert!(list[0].tier2() && !list[0].confirmed());
+    assert_eq!(per.iter().map(|p| p.subtracted).collect::<Vec<_>>(), [1, 1]);
+    assert_eq!(report.subtracted, 2);
+}
+
+/// A pass 1 whose only decode is of tier 2 leaves nothing to subtract:
+/// the residual would be the audio itself, so no pass 2 runs
+/// ([`PassesEnd::NothingNew`]), and the lone-decode test, which counts
+/// the decodes to subtract, does not apply.
+#[test]
+fn a_pass_of_tier_2_decodes_only_ends_the_passes() {
+    let mut s = empty_slot();
+    add_signal(
+        &mut s,
+        &symbols_of("CQ K1ABC FN42"),
+        1_234.5,
+        0.1,
+        amplitude_for(-8.0),
+    );
+    add_noise(&mut s, NOISE_RMS, 41);
+    for config in [
+        DecodeConfig::HOST,
+        DecodeConfig::HOST.with_lone_decode_min_snr(None),
+    ] {
+        let mut b = Bufs::new(Band::DEFAULT);
+        let mut dec = b.decoder(config);
+        dec.feed(&s);
+        let mut store = [Decode::EMPTY; 8];
+        let mut list = DecodeList::new(&mut store);
+        let mut scratch = Box::new(CandidateScratch::new());
+        let kept = dec.find_candidates().kept;
+        let mut first = dec.decode_candidate(0, &mut scratch).unwrap().unwrap();
+        first.score_flags |= TIER2;
+        list.push(0, &Ok(first)).unwrap();
+        for i in 1..kept {
+            list.push(i, &Err(BpFailure::NotConverged)).unwrap();
+        }
+        let mut audio = s.clone();
+        let report = dec.decode_further_passes(&mut audio, 0, &mut scratch, &mut list);
+        assert_eq!(
+            (report.end, report.passes_run, report.subtracted),
+            (PassesEnd::NothingNew, 1, 0)
+        );
+        assert!(same_bits(&audio, &s));
+        assert!(list.finish_payloads()[0].tier2());
+    }
+}
+
+/// 24 free-text messages at −21…−17 dB, 200–2 800 Hz, −0.3…+0.7 s
+/// (seeded), in noise: near the first attempt's threshold.
+fn weak_slot(seed: u64) -> Vec<f32> {
+    let mut r = crate::decode::testutil::Noise(seed);
+    let mut s = empty_slot();
+    for k in 0..24 {
+        let text = std::format!("WEAK {k:03} {seed}");
+        let snr = -21.0 + 4.0 * r.uniform();
+        let freq = (200.0 + 2_600.0 * r.uniform()) as f32;
+        let dt = (-0.3 + r.uniform()) as f32;
+        add_signal(&mut s, &symbols_of(&text), freq, dt, amplitude_for(snr));
+    }
+    add_noise(&mut s, NOISE_RMS, seed ^ 0x55);
+    s
+}
+
+/// The counts take in both attempts: a candidate's rounds are the first
+/// attempt's plus the second's, and a first attempt's CRC failure is
+/// counted though the result is the second attempt's; the candidates'
+/// results still make one count each. (Seed 7: three second-attempt
+/// decodes; seed 33: a first attempt's CRC failure.)
+#[test]
+fn the_counts_take_in_both_attempts() {
+    let base = DecodeConfig::HOST.with_passes(1).with_osd(None);
+    let (mut crc_all, mut checked) = (0, 0);
+    for seed in [7, 33] {
+        let slot = weak_slot(seed);
+        let mut bufs = [Bufs::new(Band::DEFAULT), Bufs::new(Band::DEFAULT)];
+        let [b0, b1] = &mut bufs;
+        let mut first_only = b0.decoder(base);
+        let mut both = b1.decoder(base.with_retry(u16::MAX));
+        for d in [&mut first_only, &mut both] {
+            d.feed(&slot);
+        }
+        let kept = first_only.find_candidates().kept;
+        assert_eq!(both.find_candidates().kept, kept);
+        let mut scratch = Box::new(CandidateScratch::new());
+        let mut crc_first = 0;
+        for i in 0..kept {
+            let first = first_only.decode_candidate(i, &mut scratch).unwrap();
+            let rounds = scratch.last_rounds();
+            assert!(!scratch.first_attempt_crc_failed());
+            let mut second = false;
+            let got = both
+                .decode_candidate_staged(i, &mut scratch, |st| second |= st == Stage::SecondAttempt)
+                .unwrap();
+            assert_eq!(second, first.is_err(), "candidate {i}");
+            let crc = first == Err(BpFailure::Crc);
+            assert_eq!(scratch.first_attempt_crc_failed(), crc, "candidate {i}");
+            crc_first += usize::from(crc);
+            if !second {
+                assert_eq!(scratch.last_rounds(), rounds, "candidate {i}");
+            } else if let Ok(d) = got {
+                assert_eq!(
+                    scratch.last_rounds(),
+                    rounds + u16::from(d.rounds),
+                    "candidate {i}"
+                );
+                checked += 1;
+            } else {
+                assert!(scratch.last_rounds() > rounds, "candidate {i}");
+            }
+        }
+        let mut store = [Decode::EMPTY; 64];
+        let mut list = DecodeList::new(&mut store);
+        let r = both.decode(&mut scratch, &mut list);
+        assert_eq!(r.crc_failed, r.last_attempt_crc_failed + crc_first);
+        assert_eq!(
+            r.candidates_kept,
+            r.decoded
+                + r.duplicates
+                + r.all_zero_rejected
+                + r.last_attempt_crc_failed
+                + r.not_converged
+        );
+        crc_all += crc_first;
+    }
+    assert!(crc_all >= 1 && checked >= 3, "{crc_all} {checked}");
 }

@@ -267,7 +267,7 @@ pub(crate) const VECTOR: bool = cfg!(any(target_arch = "x86_64", target_arch = "
 ///   `scratch_width`): vector (on the hosts too, findings O35);
 /// - the bins' powers' indexed loop, out of line (`bin_powers`): vector;
 /// - a row's level counts four levels a word (`level_counts`): vector;
-/// - the soft bits' rows looked up once a symbol (`soft_bits_at`): a
+/// - the soft bits' rows looked up once a symbol (`soft_bits_by_metric`): a
 ///   per-target choice, not a vector/scalar split; the hosts' one lookup a
 ///   tone measured faster on the Cortex-A76 (findings O35).
 ///

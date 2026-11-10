@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! `cat-ft8-decode FILE.wav [--config host|small[,passes=N][,osd=C:T|off][,lone=X|off]] [--raw] [--profile]`
+//! `cat-ft8-decode FILE.wav [--config host|small[,passes=N][,osd=C:T[:T2]|off][,retry=N][,lone=X|off]] [--raw] [--profile]`
 //!
 //! Decodes one FT8 slot from a 12 kHz mono 16-bit WAV file and prints one
 //! JSON object per decode, in output format version 0 (see the crate docs,
@@ -24,9 +24,14 @@
 //! order found, with the pass that found it. `osd=C:T` sets the
 //! ordered-statistics decoding (`decode::OsdConfig::new(C, T)`: OSD-1 on
 //! each pass's first C candidates whose belief propagation failed,
-//! accepting a codeword at most T bits from the hard decisions): `host`
-//! has it on at 10:21, `small` off; `osd=off` (or `osd=0:T`) turns it
-//! off (the output is then as without it). `lone=X` runs pass 2 after a
+//! accepting a codeword at most T bits from the hard decisions; with
+//! `:T2` a second tier up to T2 bits on the second attempt's soft bits,
+//! `OsdConfig::with_tier2`): `host` has it on at 10:21, `small` off;
+//! `osd=off` (or `osd=0:T`) turns it off (the output is then as without
+//! it). `retry=N` sets the second attempt on those of each pass's first N
+//! candidates that the first attempt fails on
+//! (`decode::DecodeConfig::retry`; 0 turns it off). A tier-2 decode's
+//! line ends with `"tier2": true`. `lone=X` runs pass 2 after a
 //! single pass-1 decode only if its SNR is at least X dB
 //! (`decode::DecodeConfig::lone_decode_min_snr`; `host` has −17, `small`
 //! runs one pass); `lone=off` always runs it. `--profile` adds per-pass keys when more than one
@@ -53,7 +58,7 @@ use cat_ft8::{wav, SAMPLE_RATE, SLOT_SAMPLES};
 /// its error (one spelling).
 macro_rules! config_options {
     () => {
-        "[,passes=N][,osd=C:T|off][,lone=X|off]"
+        "[,passes=N][,osd=C:T[:T2]|off][,retry=N][,lone=X|off]"
     };
 }
 
@@ -131,8 +136,9 @@ fn parse() -> Result<Parsed, String> {
 }
 
 /// `host` or `small`, optionally followed by `,passes=N` (1–3),
-/// `,osd=C:T` (C 0–65 535 candidates, T 0–255 bits) or `,osd=off`, and
-/// `,lone=X` (dB, finite) or `,lone=off`.
+/// `,osd=C:T` or `,osd=C:T:T2` (C 0–65 535 candidates, T and T2 0–255
+/// bits) or `,osd=off`, `,retry=N` (0–65 535 candidates), and `,lone=X`
+/// (dB, finite) or `,lone=off`.
 fn parse_config(spec: Option<&str>) -> Result<Setup, String> {
     let bad = || {
         format!(
@@ -161,12 +167,23 @@ fn parse_config(spec: Option<&str>) -> Result<Setup, String> {
             Some(("osd", "off")) => setup.config = setup.config.with_osd(None),
             Some(("osd", ct)) => {
                 let (c, t) = ct.split_once(':').ok_or_else(bad)?;
+                let (t, t2) = t.split_once(':').map_or((t, None), |(t, t2)| (t, Some(t2)));
                 let (c, t): (u16, u8) = match (c.parse(), t.parse()) {
                     (Ok(c), Ok(t)) => (c, t),
                     _ => return Err(bad()),
                 };
+                let t2: u8 = match t2.map(str::parse) {
+                    None => t,
+                    Some(Ok(t2)) => t2,
+                    Some(Err(_)) => return Err(bad()),
+                };
                 // One representation of "off": zero candidates is None.
-                setup.config = setup.config.with_osd((c > 0).then(|| OsdConfig::new(c, t)));
+                let osd = OsdConfig::new(c, t).with_tier2(t2);
+                setup.config = setup.config.with_osd((c > 0).then_some(osd));
+            }
+            Some(("retry", n)) => {
+                let n: u16 = n.parse().map_err(|_| bad())?;
+                setup.config = setup.config.with_retry(n);
             }
             Some(("lone", "off")) => setup.config = setup.config.with_lone_decode_min_snr(None),
             Some(("lone", x)) => {
@@ -231,14 +248,16 @@ fn common_fields(d: &Decode) -> String {
 }
 
 /// The fields every decode line ends with; `pass` is the pass that found
-/// it (from 1).
+/// it (from 1). A tier-2 decode's ends with `"tier2": true`; no other's
+/// has the key.
 fn tail_fields(d: &Decode, pass: u8) -> String {
     format!(
-        "\"pass\": {pass}, \"candidate\": {}, \"hard_errors\": {}, \"rounds\": {}, \"score\": {}",
+        "\"pass\": {pass}, \"candidate\": {}, \"hard_errors\": {}, \"rounds\": {}, \"score\": {}{}",
         d.candidate,
         d.hard_errors,
         d.rounds,
-        d.score()
+        d.score(),
+        if d.tier2() { ", \"tier2\": true" } else { "" }
     )
 }
 
@@ -378,6 +397,7 @@ fn profile_line(
         ("duplicates", r.duplicates),
         ("all_zero_rejected", r.all_zero_rejected),
         ("crc_failed", r.crc_failed),
+        ("last_attempt_crc_failed", r.last_attempt_crc_failed),
         ("not_converged", r.not_converged),
         ("rows_filled", r.rows_filled),
         ("sanitised_samples", r.sanitised_samples),
@@ -409,6 +429,7 @@ fn profile_line(
                 ("earlier_pass_duplicates", p.earlier_duplicates),
                 ("all_zero_rejected", r.all_zero_rejected),
                 ("crc_failed", r.crc_failed),
+                ("last_attempt_crc_failed", r.last_attempt_crc_failed),
                 ("not_converged", r.not_converged),
                 ("bp_rounds", p.bp_rounds),
             ] {
@@ -550,6 +571,8 @@ fn main() -> ExitCode {
             println!("  --config small  200–2900 Hz, min-sum, 64 decodes");
             println!("  ,passes=N       after either: decode in N passes (1–3), subtracting each pass's decodes");
             println!("  ,osd=C:T|off    OSD-1 on each pass's first C failed candidates, at most T bits; off (or 0:T) turns it off");
+            println!("  ,osd=C:T:T2     as C:T, with a second tier up to T2 bits on the second attempt (standard messages only)");
+            println!("  ,retry=N        a second attempt (amplitude soft bits) on those of each pass's first N candidates the first fails on; 0 turns it off");
             println!("  --raw           also print decodes whose payload did not unpack");
             println!("  --profile       add one line of timings, memory and counts");
             return ExitCode::SUCCESS;

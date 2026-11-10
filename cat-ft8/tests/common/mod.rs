@@ -112,6 +112,45 @@ pub fn crowded_slot(n: usize, seed: u64) -> (Vec<f32>, Vec<Payload>) {
     slot(&signals, seed)
 }
 
+/// `n` standard (type 1) messages, two plain calls and a grid each, at
+/// random frequencies and times, with SNRs uniform in `lo_db`…`lo_db +
+/// span_db`, over noise from `seed`.
+pub fn standard_slot(n: usize, seed: u64, lo_db: f64, span_db: f64) -> Vec<f32> {
+    let mut r = Rng(seed ^ 0x5eed);
+    let mut pick = |from: u8, count: f64| (from + (r.uniform() * count) as u8) as char;
+    let texts: Vec<String> = (0..n)
+        .map(|_| {
+            let mut call = |prefix: char| {
+                let (d, a, b, c) = (
+                    pick(b'0', 10.0),
+                    pick(b'A', 26.0),
+                    pick(b'A', 26.0),
+                    pick(b'A', 26.0),
+                );
+                format!("{prefix}{d}{a}{b}{c}")
+            };
+            let (k, w) = (call('K'), call('W'));
+            let grid = [
+                pick(b'A', 18.0),
+                pick(b'A', 18.0),
+                pick(b'0', 10.0),
+                pick(b'0', 10.0),
+            ];
+            format!("{k} {w} {}", grid.iter().collect::<String>())
+        })
+        .collect();
+    let signals: Vec<Signal<'_>> = texts
+        .iter()
+        .map(|t| Signal {
+            message: t,
+            snr_db: lo_db + span_db * r.uniform(),
+            base_hz: 200.0 + 2_600.0 * r.uniform(),
+            dt: -0.3 + r.uniform(),
+        })
+        .collect();
+    slot(&signals, seed).0
+}
+
 /// Every configured pass over a copy of `samples` (from slot sample 0,
 /// the first `skip` missing), into a list of `capacity` entries: the
 /// output and the residual.
