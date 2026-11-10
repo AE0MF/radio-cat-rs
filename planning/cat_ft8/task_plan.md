@@ -23,8 +23,8 @@ optimisation passes (C). Phase 3 (single-pass changes that alter
 results, E0–E4) done. Phase 4 (subtraction and further passes): plan
 approved; S0 and S2 done (stopped at Checkpoint S2); S1 not needed (S2
 measured the sub-sample timing residue at −53 dB at worst); S3 next,
-not started. Sensitivity programme (2026-11-09): N1 planned below
-(development run done, nothing run on acceptance data), N2–N4 to follow.
+not started. Sensitivity programme (2026-11-09): N1 frozen 2026-11-10
+(C = 84b03d9; nothing run on acceptance data yet), N2–N4 to follow.
 
 ## Hard constraints
 
@@ -3009,6 +3009,109 @@ decodes per slot, host three passes): 0.2955, at or below −17 dB 0.0905;
 so G3 needs 0.1478 and 0.0453. S_dev (the development spread set, host):
 62/360 = 0.1722, so G1 needs 78 of 900; K_dev = 62/138 = 0.449, so G2
 needs 0.225; small S_dev = 35/360 = 0.0972, so G4 needs 44.
+
+### Freeze record (2026-11-10)
+
+**C** is 84b03d9 (363e7af, 5b56a20, de53cbe, 84b03d9 on c3b23ac), with
+every CI step passing locally on every commit. 5134be0 adds tests and doc comments only:
+its release binaries' loaded sections (`.text`, `.rodata`,
+`.data.rel.ro`, `.eh_frame`, `.gcc_except_table`) equal 84b03d9's byte
+for byte, only symbol-name hashes and the build ID differ, and its
+Cortex-M33 images, flash, RAM and frames are identical. **B** is
+363e7af's library (387f343's) with the level sets; B's binaries were
+built from an earlier form of the same port that builds the same slots
+(only how the bench tool names the level sets' kind differs). The
+acceptance runs use exactly these binaries (aligned builds as in C1):
+
+| Binary | B | C |
+|---|---|---|
+| x86-64 `cat-ft8-decode` | b2497e9c47c102e04e75d295b3b959588aea1272913d5e507ede251f31183ebe | a7f2f9343daaf31aa1d968ffbbb78f8a7bf2f2a3748342e7de1f8a5d4df76921a |
+| x86-64 `paired_bench` | 6d9b78117232f8fb2623e9c48bb60b487f5612f7a35e7d8d358121dba2f7680d | a97931d6c3a00e8ed3352970e53d626c43c94b0832834f493a42cb4671746f11 |
+| AArch64 `cat-ft8-decode` | 5d8774ccbc5b2c81cc57dd46b623562c9ecc73a7b194473251841bc910ef83fe | 6db70ac7651d56058f4b9ed85160eadf7d7ea3c17d83e1b96da47c5fdf744ebc |
+| AArch64 `paired_bench` | f426ad231c353903b706a658eafcc89efb2ecc9273b0dc21ac87de018b47952b | 74f49efbef28cde70498097512914ee38b47a79857d47e9d58d3fed25fac1da7 |
+| Cortex-M33 small image | ee1871213211d58a59e4bb147fc21a46a61321308e20abfd21b1fb24b6cf0acd | 5a3ce65bf758402b5be4b17acbdc41d212e7de6c182e0d70584973dc089664dc |
+| Cortex-M33 host image | 17b3de1b349490ea217a4a3463ff61112b83453a13af8a5448b241b3557a3856 | 7de9a10bb5fca3c9dfaa6bbaed4f7d9efa5542366e723113fed17b5a3a34545a |
+
+The scripts out of tree (generation, comparison, timing, emulation and
+the spread wrapper) are pinned by one manifest of their SHA-256s, itself
+SHA-256 5ed6116394542e6548ff31e5fba4e3917f12922f2c1f4d177d4702948dc2ee50;
+`ft8sim` is from WSJT-X 3.0.0-rc1.
+
+**C against the prototype.** Equal on the off-air recording, the
+development spread set, the Watterson set, the corpus seed-1 sets, the
+empty-block calibration, the bench in one pass and small, and the WAV
+slots in one pass and small. 21 differ: 19 bench records (host, three
+passes: 6, 6 and 7 on `main`, `cap1`, `cap2`) and WAV slots s0222 and
+s0239 (host, plain and `--raw`). The prototype inferred tier 2 (more than
+21 hard errors after 30 rounds); that also caught belief propagation
+decodes converging on the last round, which it then held back from
+subtraction, and missed tier-2 decodes where belief propagation had
+stopped early. A copy of C with only that inference reproduces the
+prototype exactly. C's explicit flag is the rule this plan states, so C
+is the reference and the numbers below are C's. Separately, C ends the
+passes on what will be subtracted: one record (`cap1` host `masked`
+1397) lists a weak decode and a tier-2 decode after pass 1 and now
+stops there (weak lone decode), its tier-2 entry unconfirmed (same
+payloads, other fields); 62 host records run fewer passes, 61 of them
+passes that subtracted nothing. de53cbe's message says that change
+"changes no decode"; that is wrong for this record. Its flash figures
+are against c3b23ac, not its parent (against 5b56a20: +1 460 B small,
++1 516 B host).
+
+**C's development bounds** (replacing the dry run's above): host lost
+0 on crowded+wide+fading in every block (the prototype 3 on `cap2`),
+one pass and small 0: L_dev 0 for all, so L1 allows 3 for every
+configuration. Q_dev 0 for all (the prototype host 2): L4 allows 3.
+G_dev 0.2955, at or below −17 dB 0.0905 (G3 0.1478 and 0.0453); S_dev,
+K_dev and small S_dev unchanged (G1 78, G2 0.225, G4 44).
+
+**T and n.** C's empty-block calibration gives the same filtered
+counts (30: 11, 31: 16, 32: 24 in 68 999 999 runs) and C's `crowded`
+host records n = 13.848 (13.910, 13.895, 13.738): bound 4.88 × 10⁻⁶ at
+31, so **T = 31**. n, M and n_c in F2 count the candidates OSD-1 ran
+on, once each, whichever attempt's soft bits it used; "both attempts"
+above means that. The report's `crc_failed` counts both attempts' CRC
+failures (F2-small and T1 use it), `bp_rounds` both attempts' rounds,
+and a record's `osd` marks a decode whose last stage was OSD-1.
+
+**Definitions fixed now, before any acceptance data** (open in the text
+above; decided after the development measurements and applied
+unchanged):
+- C1, marginal row: B's pass-3 ms per new decode on the same pooled
+  records (pass-3 time per slot ÷ pass-3 new decodes per slot).
+- C1, sparse rows: the 300 WAV slots with index mod 8 in {0, 1, 2};
+  per slot the median of 3 runs' `total_seconds`, then the mean.
+- C2, the pinned inputs: WAV slots s0000, s0086, s0174, s0180, s0407,
+  s0446, s0748 (X1's seven).
+- M1, maximum resident size: per configuration, the largest over the
+  800 WAV slots of each slot's median of 5 runs, address randomisation
+  on, x86-64 and A76. Chosen after a single development run on the A76
+  read 464 KB more for C small with randomisation off; B had the same
+  outlier in another configuration, and 20 repeats of both slots gave
+  equal sizes for B and C.
+
+**A76 development timing on `main`** (C1's rules; 14 runs, all valid):
+
+| Row | B | C | Change | Bound |
+|---|---|---|---|---|
+| host, 200 crowded 40-signal slots | 74.20 ms | 75.40 ms | +1.62% | +5.0% |
+| host, 300 sparse WAV slots | 24.108 ms | 25.937 ms | +7.59% | +8.0% |
+| host one pass, crowded | 16.50 ms | 16.50 ms | +0.0% | +5.0% |
+| small, crowded | 10.10 ms | 10.10 ms | +0.0% | +6.0% |
+| small, sparse | 11.990 ms | 12.597 ms | +5.06% | +8.0% |
+| marginal, pooled crowded+wide+fading | B pass 3: 15.93 ms per new decode | 7.08 ms per new decode | – | ≤ B |
+
+(Against `slotcost`'s pass 3 on the crowded 40-signal slots, 7.54 ms, the
+marginal row is also within.) R stays 10. Cortex-M33 (emulated, the
+seven slots): instructions per slot ×1.0036 (worst slot ×1.059),
+first-attempt soft bits ×0.972, flash +1 444 B small and +1 516 B host
+against 1 536, static RAM equal, largest frames unchanged, `osd_decode`
++8 B, one new 232 B frame, no FMA or `f64` helper, `check.sh --stack`
+passes; deepest measured stack path 5 504 → 5 600 B (reported).
+`peak_bytes` equal on every line. AArch64 records and outputs equal
+x86-64's for B and C (9 bench records, 800 WAV slots × 4 modes), and
+the tests pass on the A76. Every acceptance name re-checked unused on
+both hosts on 2026-11-10.
 
 ### Acceptance data (reserved; checked unused 2026-11-09)
 
