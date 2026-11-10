@@ -359,7 +359,18 @@ pub(crate) struct Rows<'a> {
     count: usize,
 }
 
-impl Rows<'_> {
+impl<'a> Rows<'a> {
+    /// For tests: `levels` as the first `count` rows of `band`, filled.
+    #[cfg(test)]
+    pub(crate) fn of_levels(levels: &'a mut [u8], band: Band, count: usize) -> Self {
+        assert!(levels.len() >= count * band.stored_bins());
+        Rows {
+            levels,
+            band,
+            count,
+        }
+    }
+
     /// Rows complete so far.
     pub(crate) fn len(&self) -> usize {
         self.count

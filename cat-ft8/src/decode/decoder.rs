@@ -398,7 +398,7 @@ impl Default for DecodeConfig {
 }
 
 /// One decoded message, without text.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct Decode {
     /// The 77-bit payload.
@@ -413,8 +413,11 @@ pub struct Decode {
     /// not flat this can differ from figures taken against a band-wide
     /// noise reference, most near the passband's edges.
     pub snr_db: f32,
-    /// The candidate's sync score.
-    pub score: i32,
+    /// The candidate's sync score ([`Decode::score`]) above a byte of
+    /// flags about the decode, one word: a sync score needs 18 of its bits
+    /// (its magnitude is at most [`sync::MAX_SCORE`]), and a flag of its own
+    /// would grow every list entry from 32 bytes to 36.
+    pub(super) score_flags: i32,
     /// The candidate's index in the sync list.
     pub candidate: u16,
     /// Codeword bits that differ from the channel's hard decisions. The
@@ -431,6 +434,11 @@ pub struct Decode {
 // No padding on any target: the payload's words are 4-byte aligned.
 const _: () = assert!(core::mem::size_of::<Decode>() == 32);
 
+/// The flags' bits below a [`Decode`]'s sync score.
+const FLAG_BITS: u32 = 8;
+// Any sync score shifted above the flags' byte fits in the word.
+const _: () = assert!(sync::MAX_SCORE <= (i32::MAX >> FLAG_BITS));
+
 impl Decode {
     /// Placeholder contents for storage (for example a `static` array).
     pub const EMPTY: Decode = Decode {
@@ -438,7 +446,7 @@ impl Decode {
         freq_hz: 0.0,
         dt: 0.0,
         snr_db: 0.0,
-        score: 0,
+        score_flags: 0,
         candidate: 0,
         hard_errors: 0,
         rounds: 0,
@@ -447,6 +455,33 @@ impl Decode {
     /// The payload's message type.
     pub fn message_type(&self) -> MessageType {
         self.payload.message_type()
+    }
+
+    /// The candidate's sync score.
+    pub fn score(&self) -> i32 {
+        self.score_flags >> FLAG_BITS
+    }
+
+    /// The word of a sync score `score` and the flags `flags`.
+    fn score_and(score: i32, flags: i32) -> i32 {
+        debug_assert!(score.abs() <= sync::MAX_SCORE && (0..1 << FLAG_BITS).contains(&flags));
+        (score << FLAG_BITS) | flags
+    }
+}
+
+/// As the fields read: the sync score, not the word that holds it.
+impl core::fmt::Debug for Decode {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Decode")
+            .field("payload", &self.payload)
+            .field("freq_hz", &self.freq_hz)
+            .field("dt", &self.dt)
+            .field("snr_db", &self.snr_db)
+            .field("score", &self.score())
+            .field("candidate", &self.candidate)
+            .field("hard_errors", &self.hard_errors)
+            .field("rounds", &self.rounds)
+            .finish()
     }
 }
 
@@ -904,7 +939,7 @@ impl<'a> Decoder<'a> {
                 freq_hz: base * BIN_HZ,
                 dt: c.dt() + frac_row * ROW_SECONDS,
                 snr_db,
-                score: c.score,
+                score_flags: Decode::score_and(c.score, 0),
                 candidate: index as u16,
                 hard_errors: d.hard_errors,
                 rounds: d.rounds,

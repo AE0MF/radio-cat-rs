@@ -104,14 +104,14 @@ fn label(c: &SubtractConfig) -> String {
     format!("seg={}{}", c.segment, if c.drift { "" } else { ",nodrift" })
 }
 
-/// The decode a record describes.
+/// The decode a record describes (all a subtraction reads; the sync score
+/// is not settable and not read).
 fn to_decode(d: &DecodeRecord) -> Decode {
     let mut x = Decode::EMPTY;
     x.payload = Payload::from_bits(d.payload).unwrap();
     x.freq_hz = d.freq;
     x.dt = d.dt;
     x.snr_db = d.snr;
-    x.score = d.score;
     x.candidate = d.candidate;
     x.hard_errors = d.hard_errors;
     x.rounds = d.rounds;

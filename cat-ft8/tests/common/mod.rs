@@ -306,7 +306,7 @@ pub fn hash_output(hash: &mut u64, out: &Output) {
         fnv1a(hash, &d.freq_hz.to_bits().to_le_bytes());
         fnv1a(hash, &d.dt.to_bits().to_le_bytes());
         fnv1a(hash, &d.snr_db.to_bits().to_le_bytes());
-        fnv1a(hash, &d.score.to_le_bytes());
+        fnv1a(hash, &d.score().to_le_bytes());
         fnv1a(hash, &d.candidate.to_le_bytes());
         fnv1a(hash, &[d.hard_errors, d.rounds]);
     }

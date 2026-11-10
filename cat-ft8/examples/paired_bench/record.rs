@@ -606,7 +606,7 @@ fn record(d: &Decode, osd: bool) -> DecodeRecord {
         freq: d.freq_hz,
         dt: d.dt,
         snr: d.snr_db,
-        score: d.score,
+        score: d.score(),
         candidate: d.candidate,
         hard_errors: d.hard_errors,
         rounds: d.rounds,

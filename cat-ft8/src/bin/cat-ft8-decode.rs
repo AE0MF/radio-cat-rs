@@ -235,7 +235,10 @@ fn common_fields(d: &Decode) -> String {
 fn tail_fields(d: &Decode, pass: u8) -> String {
     format!(
         "\"pass\": {pass}, \"candidate\": {}, \"hard_errors\": {}, \"rounds\": {}, \"score\": {}",
-        d.candidate, d.hard_errors, d.rounds, d.score
+        d.candidate,
+        d.hard_errors,
+        d.rounds,
+        d.score()
     )
 }
 

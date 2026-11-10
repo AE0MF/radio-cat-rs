@@ -257,7 +257,7 @@ fn signals_decode_with_their_fields() {
         // One slot: within about 3 σ of the estimate's spread (~0.5 dB).
         assert!((e.snr_db + 12.0).abs() <= 1.5, "{e:?}");
         assert_eq!(e.message_type(), e.payload.message_type());
-        assert_eq!(e.score, dec.candidates()[usize::from(e.candidate)].score);
+        assert_eq!(e.score(), dec.candidates()[usize::from(e.candidate)].score);
     }
 }
 
@@ -1751,4 +1751,26 @@ fn an_osd_decode_carries_belief_propagations_rounds() {
         }
     }
     assert!(osd_decodes >= 1);
+}
+
+/// A decode's word holds its sync score above its flags: any score within
+/// the bound reads back, negative ones too, whatever the flags.
+#[test]
+fn a_decode_keeps_its_score_beside_its_flags() {
+    for score in [0, 1, -1, 9_732, -sync::MAX_SCORE, sync::MAX_SCORE] {
+        for flags in [0, 1, 0x80, 0xff] {
+            let d = Decode {
+                score_flags: Decode::score_and(score, flags),
+                ..Decode::EMPTY
+            };
+            assert_eq!(d.score(), score);
+        }
+    }
+    let d = Decode {
+        score_flags: Decode::score_and(-17, 0),
+        ..Decode::EMPTY
+    };
+    let text = std::format!("{d:?}");
+    assert!(text.contains("score: -17"), "{text}");
+    assert_eq!(Decode::EMPTY.score(), 0);
 }

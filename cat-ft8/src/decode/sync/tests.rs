@@ -18,7 +18,7 @@ use std::vec;
 use std::vec::Vec;
 
 use super::*;
-use crate::decode::frontend::Band;
+use crate::decode::frontend::{Band, ROWS};
 use crate::decode::testutil::{
     add_noise, add_signal, amplitude_for, empty_slot, symbols_of, Built, NOISE_RMS,
 };
@@ -347,6 +347,37 @@ fn refinement_moves_towards_sub_grid_offsets() {
                     "offset ({fb}, {fr}) axis {axis}: {g} for {w}"
                 );
             }
+        }
+    }
+}
+
+/// [`MAX_SCORE`] is the sync score's largest magnitude: levels that put
+/// every Costas symbol's expected tone at 255 and its other seven at 0
+/// score it, and the reverse its negative, with three arrays or two.
+#[test]
+fn extreme_levels_score_the_bound() {
+    let band = Band::of_bins(124, 1);
+    let width = band.stored_bins();
+    let start = NOMINAL_START_ROW;
+    // All rows, then those up to the middle array's last (arrays 0 and 1).
+    for count in [ROWS, start as usize + 2 * 36 + 13] {
+        for (sent, other, want) in [(255, 0, MAX_SCORE), (0, 255, -MAX_SCORE)] {
+            let mut levels = vec![0u8; ROWS * width];
+            for &pos in COSTAS_POSITIONS.iter() {
+                for (j, &tone) in COSTAS.iter().enumerate() {
+                    let row = start as usize + 2 * (pos + j);
+                    for t in 0..8 {
+                        let v = if t == tone { sent } else { other };
+                        if row < count {
+                            levels[row * width + 2 * usize::from(t)] = v;
+                        }
+                    }
+                }
+            }
+            let rows = Rows::of_levels(&mut levels, band, count);
+            let mut out = [0.0f32; 1];
+            costas_scores(&rows, start, &mut out);
+            assert_eq!(score_of(out[0]), want, "rows {count}");
         }
     }
 }

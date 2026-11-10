@@ -259,6 +259,14 @@ pub(crate) fn costas_score(spec: &Spectrogram<'_>, start_row: i32, base: usize) 
     (present >= 2).then(|| sum * (6 / present))
 }
 
+/// The largest magnitude of a sync score (both forms above): a Costas
+/// symbol scores `8 · L[e] − Σ L`, at most 7 × 255 level steps either way
+/// (the expected tone at 255 and the other seven at 0, or the reverse);
+/// an array has seven symbols; and n arrays' sum × 6 / n counts six
+/// arrays' symbols, n = 2 or 3. Reached by those levels at every symbol
+/// (tested).
+pub(crate) const MAX_SCORE: i32 = (8 - 1) * u8::MAX as i32 * COSTAS.len() as i32 * 6;
+
 /// Sub-grid offsets of a candidate, in rows and bins (each −½…½): the
 /// vertex of the parabola through the sync scores of the candidate and
 /// its two neighbours along each axis (0 along an axis where a neighbour
