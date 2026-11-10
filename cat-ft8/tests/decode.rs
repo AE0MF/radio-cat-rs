@@ -49,12 +49,13 @@ const CONFIGS: [(&str, DecodeConfig); 4] = [
 ];
 
 /// (SNR dB, slots, minimum decodes for each of [`CONFIGS`]): the counts
-/// measured when the floors were pinned (2026-10-26). Results are
+/// measured when the floors were pinned (2026-10-26), raised when the
+/// presets took the second attempt (2026-11-10). Results are
 /// deterministic, so a lower count is a regression; raise a floor when a
 /// change improves it.
 const FLOORS: [(f64, usize, [usize; 4]); 3] = [
-    (-19.5, 20, [6, 6, 6, 6]),
-    (-18.5, 20, [16, 15, 16, 15]),
+    (-19.5, 20, [9, 7, 9, 7]),
+    (-18.5, 20, [18, 17, 18, 17]),
     (-17.0, 20, [20, 20, 20, 20]),
 ];
 
@@ -193,28 +194,30 @@ const SETUPS: [Setup; 6] = [
 ];
 
 /// Decodes in each golden slot (busy, carriers, cut) for each setup, all of
-/// them transmitted. Min-sum misses the −19 dB signal; the small band also
-/// excludes the signal at 3 090 Hz.
+/// them transmitted. The small band excludes the signal at 3 090 Hz.
+/// (Before the presets took the second attempt, min-sum missed the −19 dB
+/// signal: 7 and 6.)
 const GOLDEN_COUNTS: [[usize; 3]; 6] = [
     [8, 0, 8],
-    [7, 0, 7],
-    [6, 0, 6],
     [8, 0, 8],
     [7, 0, 7],
-    [6, 0, 6],
+    [8, 0, 8],
+    [8, 0, 8],
+    [7, 0, 7],
 ];
 
-/// Golden hashes of the decode output of [`golden_slots`] for each setup.
-/// The first three are unchanged since they were pinned (2026-10-26/27);
-/// the last three were pinned for the presets' default candidate counts
-/// (2026-10-27).
+/// Golden hashes of the decode output of [`golden_slots`] for each setup:
+/// the first three pinned 2026-10-26/27, the last three for the presets'
+/// default candidate counts 2026-10-27; all six re-pinned when the presets
+/// took the second attempt and OSD-1's second tier (2026-11-10: min-sum
+/// decodes the −19 dB signal, and every setup's report counts change).
 const GOLDEN: [u64; 6] = [
-    0x5eea_3477_73cf_df7d,
-    0x1c82_6afc_8074_f291,
-    0xdd6e_4bf0_8d7d_91f9,
-    0xb989_1439_4016_eb1f,
-    0x9fd1_ce9b_bfce_8d9f,
-    0x4356_eee9_42f3_6a23,
+    0x0edf_658b_3660_00db,
+    0x13c9_1f28_707a_0fbf,
+    0x626e_e7b8_1a5f_f6cf,
+    0x41dc_a064_e9ab_0bdd,
+    0x608a_d3b7_10b0_9de9,
+    0x4029_a1ec_a8d8_7101,
 ];
 
 #[test]
@@ -671,17 +674,20 @@ fn multi_pass_slots() -> Vec<(Vec<f32>, usize, Vec<Payload>)> {
 /// the pass reports the earlier pins still hold, so decodes, texts and
 /// residuals are unchanged; re-pinned when the subtraction's reference
 /// took its sine and cosine from a polynomial and its sums in lanes: the
-/// decodes per slot are unchanged, the residuals' bits are not).
+/// decodes per slot are unchanged, the residuals' bits are not; re-pinned
+/// when the presets took the second attempt and OSD-1's second tier,
+/// 2026-11-10: min-sum decodes the −19 dB signal of the first and third
+/// slots, and the reports change).
 const MULTI_GOLDEN: [u64; 4] = [
-    0x7c9c_2cef_84e7_2d5a,
-    0x16b5_e025_7e1b_7785,
-    0x8bbe_a246_b9e1_1ee6,
-    0x55df_f103_42bd_60f5,
+    0x01ab_7391_4c2c_4554,
+    0x1c9a_802c_b96a_53d9,
+    0x2de4_fda9_a565_b58c,
+    0x97d3_414c_6965_b4af,
 ];
 const MULTI_COUNTS: [[usize; 6]; 4] = [
     [8, 0, 8, 26, 26, 26],
     [8, 0, 8, 28, 28, 28],
-    [6, 0, 6, 26, 26, 25],
+    [7, 0, 7, 26, 26, 25],
     [8, 0, 8, 28, 28, 28],
 ];
 

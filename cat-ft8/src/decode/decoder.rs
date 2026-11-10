@@ -180,7 +180,7 @@ pub struct DecodeConfig {
     /// measurements to choose a minimum for.
     pub lone_decode_min_snr: Option<f32>,
     /// Ordered-statistics decoding of the candidates belief propagation
-    /// fails on ([`OsdConfig`]): `OsdConfig::new(10, 21)` in
+    /// fails on ([`OsdConfig`]): `OsdConfig::new(10, 21).with_tier2(31)` in
     /// [`DecodeConfig::HOST`], `None` (off) in [`DecodeConfig::SMALL`].
     /// `None`, or zero candidates, gives the decoder's output without it.
     pub osd: Option<OsdConfig>,
@@ -188,8 +188,9 @@ pub struct DecodeConfig {
     /// (by sync score) that the first attempt fails on: belief propagation on soft bits
     /// from the tones' linear amplitude rather than the logarithm of their
     /// power, then, where [`DecodeConfig::osd`] runs on the candidate,
-    /// OSD-1 on those soft bits with its two tiers ([`OsdConfig`]). 0 (the
-    /// default) turns it off, and the output is then as without it.
+    /// OSD-1 on those soft bits with its two tiers ([`OsdConfig`]). 10 in
+    /// [`DecodeConfig::HOST`] and [`DecodeConfig::SMALL`]; 0 turns it off,
+    /// and the output is then as without it.
     ///
     /// The logarithm of the power compresses a strong neighbour's leakage
     /// and so suits crowded slots; the amplitude keeps a weak or spread
@@ -208,9 +209,10 @@ pub struct DecodeConfig {
 /// Ordered-statistics decoding of order 1 (OSD-1) after belief propagation
 /// fails, for [`DecodeConfig::osd`]. On in [`DecodeConfig::HOST`] as
 /// `OsdConfig::new(10, 21)`, the setting gated on fresh blocks (ADR 0024,
-/// "Ordered-statistics decoding"); off in [`DecodeConfig::SMALL`]. Other
-/// settings are not validated: its false-decode rate was counted at that
-/// setting only.
+/// "Ordered-statistics decoding"), with a second tier up to 31 bits
+/// (`with_tier2(31)`, below); off in [`DecodeConfig::SMALL`]. Other
+/// settings are not validated: its false-decode rate was counted at those
+/// settings only.
 ///
 /// On candidate `index < candidates` of a pass (the pass's best-scoring
 /// candidates, as the sync search lists them) whose belief propagation
@@ -293,8 +295,19 @@ impl DecodeConfig {
     /// pass's 10 best-scoring candidates that belief propagation fails
     /// on; `with_osd(None)` (or zero candidates) turns it off.
     ///
-    /// Pass 2 is skipped when pass 1 decodes a single message below
-    /// −17 dB ([`DecodeConfig::lone_decode_min_snr`]):
+    /// The second attempt ([`DecodeConfig::retry`] 10) runs on those of
+    /// each pass's 10 best-scoring candidates that the first attempt fails
+    /// on, and its
+    /// OSD-1 has a second tier up to 31 bits
+    /// ([`with_tier2(31)`](OsdConfig::with_tier2)); `with_retry(0)` turns
+    /// the second attempt off, and with OSD-1 at
+    /// [`OsdConfig::new(10, 21)`](OsdConfig::new) the decoder is as before
+    /// it. The limit of 31 is the largest at which the second tier's
+    /// counted false decodes on 6.9 million development empty slots keep
+    /// the 95% upper bound of its rate at or below 5 × 10⁻⁶ per slot.
+    ///
+    /// Pass 2 is skipped when pass 1 leaves a single decode to subtract,
+    /// below −17 dB ([`DecodeConfig::lone_decode_min_snr`]):
     /// `with_lone_decode_min_snr(None)` always runs it.
     pub const HOST: DecodeConfig = DecodeConfig {
         rule: CheckRule::SumProduct,
@@ -307,14 +320,15 @@ impl DecodeConfig {
         subtract: SubtractConfig::DEFAULT.with_segment(2 * crate::SAMPLES_PER_SYMBOL),
         max_subtractions: None,
         lone_decode_min_snr: Some(-17.0),
-        osd: Some(OsdConfig::new(10, 21)),
-        retry: 0,
+        osd: Some(OsdConfig::new(10, 21).with_tier2(31)),
+        retry: 10,
     };
 
     /// Small targets: normalised min-sum, which costs about a third as
     /// much per round as sum-product, 75 candidates, one pass (a small
     /// target cannot hold the slot's residual) and no OSD-1 (not gated for
-    /// it); otherwise as [`DecodeConfig::HOST`].
+    /// it); otherwise as [`DecodeConfig::HOST`], the second attempt
+    /// included (belief propagation only).
     ///
     /// Fewer candidates trim the cost further for a small target's budget.
     /// Validated up to 40 signals per slot; for busier bands raise it with

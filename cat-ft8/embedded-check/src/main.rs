@@ -67,7 +67,8 @@ mod setup {
     use cat_ft8::decode::{Band, DecodeConfig, HOST_DECODES};
     /// 100–3100 Hz.
     pub const BAND: Band = Band::DEFAULT;
-    /// The preset, ordered-statistics decoding on at (10, 21).
+    /// The preset, ordered-statistics decoding on at (10, 21) with its
+    /// second tier to 31 bits, and the second attempt on 10 candidates.
     #[cfg(not(feature = "osd-off"))]
     pub const CONFIG: DecodeConfig = DecodeConfig::HOST;
     /// With ordered-statistics decoding off (the setting does not change

@@ -138,9 +138,17 @@ fn configuration_and_buffer_sizes_are_checked() {
         [200, 150, 75]
     );
     assert_eq!(DecodeConfig::HOST.max_subtractions, None);
-    // OSD-1 as gated in HOST only.
-    assert_eq!(DecodeConfig::HOST.osd, Some(OsdConfig::new(10, 21)));
+    // OSD-1 in HOST only, its second tier to 31 bits; the second attempt
+    // on 10 in both.
+    assert_eq!(
+        DecodeConfig::HOST.osd,
+        Some(OsdConfig::new(10, 21).with_tier2(31))
+    );
     assert_eq!(DecodeConfig::SMALL.osd, None);
+    assert_eq!(
+        (DecodeConfig::HOST.retry, DecodeConfig::SMALL.retry),
+        (10, 10)
+    );
     assert_eq!(
         DecodeConfig::HOST
             .with_max_subtractions(Some(7))
@@ -844,12 +852,15 @@ fn debug_output_leaves_out_the_buffers() {
 
 #[test]
 fn staged_decoding_reports_its_stages_and_gives_the_same_result() {
+    // The first attempt's stages (the second's:
+    // `the_first_attempt_is_untouched_and_the_stages_are_in_order`).
+    let first = DecodeConfig::HOST.with_retry(0);
     let mut b = Bufs::new(Band::DEFAULT);
-    let mut dec = b.decoder(DecodeConfig::HOST);
+    let mut dec = b.decoder(first);
     dec.feed(&busy_slot(4));
     let kept = dec.find_candidates().kept;
     let mut b_off = Bufs::new(Band::DEFAULT);
-    let mut off = b_off.decoder(DecodeConfig::HOST.with_osd(None));
+    let mut off = b_off.decoder(first.with_osd(None));
     off.feed(&busy_slot(4));
     assert_eq!(off.find_candidates().kept, kept);
     let mut off_scratch = Box::new(CandidateScratch::new());
@@ -1652,7 +1663,11 @@ fn osd_recovers_what_belief_propagation_missed() {
         amplitude_for(-15.0),
     );
     add_noise(&mut s, NOISE_RMS, 31);
-    let base = DecodeConfig::HOST.with_max_rounds(0).with_osd(None);
+    // The first attempt's OSD-1 alone.
+    let base = DecodeConfig::HOST
+        .with_max_rounds(0)
+        .with_osd(None)
+        .with_retry(0);
     let run = |config: DecodeConfig| {
         let mut b = Bufs::new(Band::DEFAULT);
         let mut dec = b.decoder(config);
@@ -1859,7 +1874,10 @@ fn the_second_attempt_recovers_what_the_first_missed() {
         amplitude_for(-19.0),
     );
     add_noise(&mut s, NOISE_RMS, 114);
-    let base = DecodeConfig::HOST.with_passes(1).with_osd(None);
+    let base = DecodeConfig::HOST
+        .with_passes(1)
+        .with_osd(None)
+        .with_retry(0);
     let run = |config: DecodeConfig| {
         let mut b = Bufs::new(Band::DEFAULT);
         let mut dec = b.decoder(config);
@@ -2169,7 +2187,10 @@ fn weak_slot(seed: u64) -> Vec<f32> {
 /// decodes; seed 33: a first attempt's CRC failure.)
 #[test]
 fn the_counts_take_in_both_attempts() {
-    let base = DecodeConfig::HOST.with_passes(1).with_osd(None);
+    let base = DecodeConfig::HOST
+        .with_passes(1)
+        .with_osd(None)
+        .with_retry(0);
     let (mut crc_all, mut checked) = (0, 0);
     for seed in [7, 33] {
         let slot = weak_slot(seed);

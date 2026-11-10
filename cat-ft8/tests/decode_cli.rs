@@ -131,18 +131,20 @@ fn decodes_print_one_json_object_each() {
             );
         }
     }
-    // The two spellings of "off" agree, `small` is off already, and `host`
-    // is OSD-1 at 10:21, byte for byte.
+    // The two spellings of "off" agree, `small` is off already, `host` is
+    // OSD-1 at 10:21:31 and the second attempt on 10, byte for byte, and
+    // T2 at or below T is no second tier.
     for (plain, osd) in [
         ("host,osd=off", "host,osd=0:21"),
         ("small", "small,osd=0:255"),
         ("small", "small,osd=off"),
-        ("host", "host,osd=10:21"),
+        ("host", "host,osd=10:21:31"),
+        ("host", "host,osd=10:21:31,retry=10"),
         ("host", "host,lone=-17"),
         ("host,lone=off", "host,lone=-30"),
-        ("host", "host,osd=10:21:21"),
-        ("host", "host,osd=10:21:0"),
-        ("small", "small,retry=0"),
+        ("host,osd=10:21", "host,osd=10:21:21"),
+        ("host,osd=10:21", "host,osd=10:21:0"),
+        ("small", "small,retry=10"),
     ] {
         let a = decode_cmd(&path, &["--raw", "--config", plain]);
         let b = decode_cmd(&path, &["--raw", "--config", osd]);

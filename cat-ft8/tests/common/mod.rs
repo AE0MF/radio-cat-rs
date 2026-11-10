@@ -347,7 +347,7 @@ pub fn hash_output(hash: &mut u64, out: &Output) {
         fnv1a(hash, &d.snr_db.to_bits().to_le_bytes());
         fnv1a(hash, &d.score().to_le_bytes());
         fnv1a(hash, &d.candidate.to_le_bytes());
-        fnv1a(hash, &[d.hard_errors, d.rounds]);
+        fnv1a(hash, &[d.hard_errors, d.rounds, u8::from(d.tier2())]);
     }
     for t in &out.texts {
         fnv1a(hash, t.as_bytes());

@@ -26,12 +26,12 @@
 //! each pass's first C candidates whose belief propagation failed,
 //! accepting a codeword at most T bits from the hard decisions; with
 //! `:T2` a second tier up to T2 bits on the second attempt's soft bits,
-//! `OsdConfig::with_tier2`): `host` has it on at 10:21, `small` off;
+//! `OsdConfig::with_tier2`): `host` has it on at 10:21:31, `small` off;
 //! `osd=off` (or `osd=0:T`) turns it off (the output is then as without
 //! it). `retry=N` sets the second attempt on those of each pass's first N
 //! candidates that the first attempt fails on
-//! (`decode::DecodeConfig::retry`; 0 turns it off). A tier-2 decode's
-//! line ends with `"tier2": true`. `lone=X` runs pass 2 after a
+//! (`decode::DecodeConfig::retry`; 10 in `host` and `small`, 0 turns it
+//! off). A tier-2 decode's line ends with `"tier2": true`. `lone=X` runs pass 2 after a
 //! single pass-1 decode only if its SNR is at least X dB
 //! (`decode::DecodeConfig::lone_decode_min_snr`; `host` has −17, `small`
 //! runs one pass); `lone=off` always runs it. `--profile` adds per-pass keys when more than one
@@ -567,8 +567,8 @@ fn main() -> ExitCode {
         Ok(Parsed::Run(a)) => a,
         Ok(Parsed::Help) => {
             println!("{USAGE}");
-            println!("  --config host   100–3100 Hz, sum-product, three passes, OSD-1 10:21, 128 decodes (the default)");
-            println!("  --config small  200–2900 Hz, min-sum, 64 decodes");
+            println!("  --config host   100–3100 Hz, sum-product, three passes, OSD-1 10:21:31, second attempt on 10, 128 decodes (the default)");
+            println!("  --config small  200–2900 Hz, min-sum, second attempt on 10, 64 decodes");
             println!("  ,passes=N       after either: decode in N passes (1–3), subtracting each pass's decodes");
             println!("  ,osd=C:T|off    OSD-1 on each pass's first C failed candidates, at most T bits; off (or 0:T) turns it off");
             println!("  ,osd=C:T:T2     as C:T, with a second tier up to T2 bits on the second attempt (standard messages only)");

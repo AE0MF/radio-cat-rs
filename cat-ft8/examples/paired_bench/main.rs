@@ -93,7 +93,8 @@
 //! `retry=N` (the second attempt on those of each pass's first N
 //! candidates, by sync score, that the first attempt fails on; 0 off);
 //! `host` has it on at
-//! 10:21 (since 748f34d), `small` off, and `osd=0:T` means off too. So a
+//! 10:21 (since 748f34d; 10:21:31 with `retry=10`, `small` `retry=10`,
+//! from the commit that set them), `small` off, and `osd=0:T` means off too. So a
 //! `host` run, and a `compare` against one, includes OSD-1 from 748f34d
 //! on; earlier `host` records are OSD-1 off (`host,osd=off` now).
 //! `lone=X` runs pass 2 after a single pass-1 decode only if its SNR is

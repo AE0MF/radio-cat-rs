@@ -107,9 +107,11 @@
 //! errors (exit status 1; usage errors exit with 2; `--help` prints the
 //! usage on standard output and exits with 0). `--config host` (the
 //! default) is `decode::DecodeConfig::HOST` over 100–3100 Hz with 128
-//! decodes (three passes, OSD-1 at 10:21, pass 2 skipped after a single
+//! decodes (three passes, OSD-1 at 10:21 with a second tier to 31 bits,
+//! the second attempt on 10 candidates, pass 2 skipped after a single
 //! pass-1 decode below −17 dB); `--config small` is `SMALL`
-//! over 200–2900 Hz with 64 decodes (one pass, no OSD-1).
+//! over 200–2900 Hz with 64 decodes (one pass, no OSD-1, the second
+//! attempt on 10 candidates).
 //! `,passes=N` (1–3) sets the configuration's pass count: after each pass
 //! but the last, its decodes are subtracted from the audio (a tier-2
 //! decode only once confirmed) and the residual is decoded again
