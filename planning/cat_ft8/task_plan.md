@@ -3015,11 +3015,11 @@ needs 0.225; small S_dev = 35/360 = 0.0972, so G4 needs 44.
 - Bench gain block **`snsa1`** (spare `snsa2`, used only under a new
   plan): `crowded` 600, `wide` 800, `fading` 600, `masked` 1 500,
   `sweep` 15 000, `edges` 1 300, `quiet2`, `quiet4`, `loud`, `raw` 600
-  each (the level sets of 82b64c1, ported to this branch as a
+  each (the level sets from an earlier experiment, ported to this branch as a
   bench-only commit that leaves every existing set's records unchanged).
 - Empty blocks **`snsa1e0001`–`snsa1e3000`** (6.9 M slots).
-- Corpus seed **101** (spare 102): `ft8_synth.py --seed 101 --sets
-  sweep,dt,freq,crowded` into a new directory.
+- Corpus seed **101** (spare 102): the `sweep`, `dt`, `freq` and
+  `crowded` synthetic sets regenerated with seed 101 into a new directory.
 - **`spread-a1`**: one signal per slot, `ft8sim` Watterson channel
   (delay 1 ms), fdop 0.5/1/2 Hz × −18/−16/−14 dB × 100 slots (the main
   grid, 900), plus fdop 0.2 and 3 Hz at −16 dB × 100 (reported).
@@ -3029,7 +3029,7 @@ needs 0.225; small S_dev = 35/360 = 0.0972, so G4 needs 44.
 - The 800 WAV slots with the pinned reference outputs and matcher.
 - The corpus's seed-2 sets are not used.
 
-Both spread sets are made by `ft8_synth.py`'s own renderer, unchanged,
+Both spread sets are made by the synthetic-set generator's own renderer, unchanged,
 through a small wrapper that sets the grid (both pinned by SHA-256, the
 `ft8sim` package version recorded). `ft8sim` draws the channel at
 random, so the audio cannot be made again: it is generated once after
