@@ -2164,6 +2164,127 @@ fn a_pass_of_tier_2_decodes_only_ends_the_passes() {
     }
 }
 
+/// Two signals, and [`Decoder::decode_further_passes_staged`] with
+/// `config` after a pass 1 that listed the first signal's decode marked
+/// tier 2 (its other decodes of that signal failures) and the second's
+/// as decoded: the list's payloads, the report, each later pass's report,
+/// the residual and the slot.
+fn after_a_tier_2_and_a_decode(
+    config: DecodeConfig,
+) -> (
+    Vec<Decode>,
+    PassesReport,
+    Vec<PassReport>,
+    Vec<f32>,
+    Vec<f32>,
+) {
+    let mut s = empty_slot();
+    let sent_text = "CQ K1ABC FN42";
+    add_signal(
+        &mut s,
+        &symbols_of(sent_text),
+        1_234.5,
+        0.1,
+        amplitude_for(-6.0),
+    );
+    add_signal(
+        &mut s,
+        &symbols_of("K1ABC W9XYZ -11"),
+        2_034.5,
+        -0.2,
+        amplitude_for(-10.0),
+    );
+    add_noise(&mut s, NOISE_RMS, 41);
+    let sent = crate::pack(sent_text, &mut NoHashes).unwrap().bits();
+    let mut b = Bufs::new(Band::DEFAULT);
+    let mut dec = b.decoder(config);
+    dec.feed(&s);
+    let mut store = [Decode::EMPTY; 8];
+    let mut list = DecodeList::new(&mut store);
+    let mut scratch = Box::new(CandidateScratch::new());
+    let kept = dec.find_candidates().kept;
+    let mut first = dec.decode_candidate(0, &mut scratch).unwrap().unwrap();
+    assert_eq!(first.payload.bits(), sent);
+    first.score_flags |= TIER2;
+    list.push(0, &Ok(first)).unwrap();
+    for i in 1..kept {
+        let r = match dec.decode_candidate(i, &mut scratch).unwrap() {
+            Ok(d) if d.payload.bits() == sent => Err(BpFailure::NotConverged),
+            r => r,
+        };
+        list.push(i, &r).unwrap();
+    }
+    assert_eq!(list.len(), 2);
+    assert_eq!(list.to_subtract().count(), 1);
+    let mut audio = s.clone();
+    let mut per = Vec::new();
+    let report = dec.decode_further_passes_staged(&mut audio, 0, &mut scratch, &mut list, |e| {
+        if let PassEvent::Done(r) = e {
+            per.push(*r);
+        }
+        ControlFlow::Continue(())
+    });
+    (list.finish_payloads().to_vec(), report, per, audio, s)
+}
+
+/// The lone-decode test counts the decodes to subtract
+/// ([`DecodeList::to_subtract`]), not the entries listed: a pass 1 that
+/// lists one weak decode and a tier-2 decode ends there
+/// ([`PassesEnd::WeakLoneDecode`]), its tier-2 entry unconfirmed. Without
+/// the minimum, pass 2 runs and confirms it.
+#[test]
+fn a_weak_lone_decode_beside_a_tier_2_entry_ends_the_passes() {
+    // Every decode below the minimum.
+    let weak = DecodeConfig::HOST.with_lone_decode_min_snr(Some(30.0));
+    let (list, report, per, audio, slot) = after_a_tier_2_and_a_decode(weak);
+    assert_eq!(
+        (report.end, report.passes_run, report.subtracted),
+        (PassesEnd::WeakLoneDecode, 1, 0)
+    );
+    assert!(per.is_empty());
+    assert!(same_bits(&audio, &slot));
+    assert_eq!(list.len(), 2);
+    assert!(list[0].tier2());
+    let always = DecodeConfig::HOST.with_lone_decode_min_snr(None);
+    let (list, report, per, _, _) = after_a_tier_2_and_a_decode(always);
+    assert!(report.passes_run >= 2);
+    assert_eq!(per[0].subtracted, 1);
+    assert_eq!(list.len(), 2);
+    assert!(list.iter().all(|d| !d.tier2()));
+}
+
+/// [`DecodeConfig::max_subtractions`] counts the decodes to subtract, not
+/// the entries listed: with a pass-1 tier-2 entry and one decode, a cap
+/// of 0 ends after pass 1, and a cap of 1 runs pass 2 (the tier-2 entry
+/// does not count against it), which confirms the entry; its
+/// subtraction would then pass the cap, so pass 3 does not run.
+#[test]
+fn the_subtraction_cap_counts_only_the_decodes_to_subtract() {
+    let host = DecodeConfig::HOST.with_lone_decode_min_snr(None);
+    let (list, report, per, audio, slot) =
+        after_a_tier_2_and_a_decode(host.with_max_subtractions(Some(0)));
+    assert_eq!(
+        (report.end, report.passes_run, report.subtracted),
+        (PassesEnd::SubtractionCap, 1, 0)
+    );
+    assert!(per.is_empty());
+    assert!(same_bits(&audio, &slot));
+    assert!(list[0].tier2());
+    let (list, report, per, _, _) =
+        after_a_tier_2_and_a_decode(host.with_max_subtractions(Some(1)));
+    assert_eq!(
+        (report.end, report.passes_run, report.subtracted),
+        (PassesEnd::SubtractionCap, 2, 1)
+    );
+    assert_eq!(per.len(), 1);
+    assert_eq!((per[0].subtracted, per[0].earlier_duplicates), (1, 1));
+    assert!(list.iter().all(|d| !d.tier2()));
+    // Uncapped: the confirmed entry is subtracted before pass 3.
+    let (_, report, per, _, _) = after_a_tier_2_and_a_decode(host);
+    assert_eq!((report.passes_run, report.subtracted), (3, 2));
+    assert_eq!(per.iter().map(|p| p.subtracted).collect::<Vec<_>>(), [1, 1]);
+}
+
 /// 24 free-text messages at −21…−17 dB, 200–2 800 Hz, −0.3…+0.7 s
 /// (seeded), in noise: near the first attempt's threshold.
 fn weak_slot(seed: u64) -> Vec<f32> {

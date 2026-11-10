@@ -97,8 +97,8 @@
 //! from the commit that set them), `small` off, and `osd=0:T` means off too. So a
 //! `host` run, and a `compare` against one, includes OSD-1 from 748f34d
 //! on; earlier `host` records are OSD-1 off (`host,osd=off` now).
-//! `lone=X` runs pass 2 after a single pass-1 decode only if its SNR is
-//! at least X dB, `lone=off` always; `host` has −17 (earlier `host`
+//! `lone=X` runs pass 2 after a single pass-1 decode to subtract only if
+//! its SNR is at least X dB, `lone=off` always; `host` has −17 (earlier `host`
 //! records are `host,lone=off`).
 //! The OSD measurement commands (`osd`, `osdcost`, `osdlib`, `osddump`,
 //! `osdcal`, `osdpath`'s inputs) always decode with the decoder's own OSD

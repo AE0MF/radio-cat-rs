@@ -109,7 +109,7 @@
 //! default) is `decode::DecodeConfig::HOST` over 100–3100 Hz with 128
 //! decodes (three passes, OSD-1 at 10:21 with a second tier to 31 bits,
 //! the second attempt on 10 candidates, pass 2 skipped after a single
-//! pass-1 decode below −17 dB); `--config small` is `SMALL`
+//! pass-1 decode to subtract below −17 dB); `--config small` is `SMALL`
 //! over 200–2900 Hz with 64 decodes (one pass, no OSD-1, the second
 //! attempt on 10 candidates).
 //! `,passes=N` (1–3) sets the configuration's pass count: after each pass
@@ -124,8 +124,9 @@
 //! pass's first N candidates that the first attempt fails on; 0 turns it
 //! off); `,lone=X` sets
 //! `decode::DecodeConfig::with_lone_decode_min_snr` (pass 2 after a
-//! single pass-1 decode runs only if its SNR is at least X dB; `host` has
-//! −17) and `,lone=off` always runs it; the output format is the same.
+//! single pass-1 decode to subtract runs only if its SNR is at least X dB;
+//! `host` has −17) and `,lone=off` always runs it; the output format is
+//! the same.
 //!
 //! Output is one JSON object per line, one per distinct decode whose
 //! payload unpacked, in the order found: pass by pass, and in candidate
@@ -171,8 +172,8 @@
 //! `decode::PassesReport::report`: the search, list and rejection counts
 //! are totals over every pass, the input counters those of the slot's
 //! audio; stage times are summed over passes too; `crc_failed` counts
-//! every belief-propagation attempt's CRC failures, the second attempt's
-//! first attempt included, `last_attempt_crc_failed` the candidates'
+//! every belief-propagation attempt's CRC failures, both attempts of a
+//! retried candidate included, `last_attempt_crc_failed` the candidates'
 //! results). With more than one
 //! pass configured it also has `subtract_seconds` (in `total`),
 //! `residual_bytes` (in `peak_bytes`; the subtraction's working storage is

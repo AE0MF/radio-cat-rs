@@ -398,8 +398,8 @@ impl DecodeConfig {
         }
     }
 
-    /// With pass 2 after a single pass-1 decode run only if that decode's
-    /// SNR is at least `lone_decode_min_snr` dB (`None`: always); see
+    /// With pass 2 after a single pass-1 decode to subtract run only if
+    /// that decode's SNR is at least `lone_decode_min_snr` dB (`None`: always); see
     /// [`DecodeConfig::lone_decode_min_snr`].
     pub const fn with_lone_decode_min_snr(self, lone_decode_min_snr: Option<f32>) -> Self {
         DecodeConfig {

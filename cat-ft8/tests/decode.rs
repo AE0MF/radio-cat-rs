@@ -742,7 +742,9 @@ fn multi_pass_golden_hashes() {
 /// counts summed over passes, input counters from pass 1, the list's
 /// counts) and the residual, with and without a missing start. The last
 /// slot has a pass-1 decode of OSD-1's second tier, not subtracted before
-/// pass 2, which confirms it, so it is subtracted before pass 3 (checked).
+/// pass 2, which confirms it, so it is subtracted before pass 3, after
+/// pass 2's own decodes: checked pass by pass with and without the
+/// missing start.
 #[test]
 fn passes_by_hand_on_threads_match_decode_passes() {
     use cat_ft8::decode::{
@@ -777,14 +779,19 @@ fn passes_by_hand_on_threads_match_decode_passes() {
                 let mut sub_scratch = vec![0u8; SUBTRACT_SCRATCH_BYTES];
                 let mut first_report = None;
                 let mut search = [0usize; 3];
-                // Tier-2 decodes listed, and earlier entries confirmed.
-                let (mut listed, mut confirmed) = (0, 0);
+                // By pass: the payloads of the tier-2 decodes listed, of
+                // the earlier entries confirmed, and of the subtractions
+                // made before the pass.
+                let mut listed: Vec<(u8, u128)> = Vec::new();
+                let mut confirmed: Vec<(u8, u128)> = Vec::new();
+                let mut subtracted: Vec<(u8, Vec<u128>)> = Vec::new();
                 for pass in 1..=config.passes {
                     if pass > 1 {
                         let due: Vec<Decode> = list.to_subtract().copied().collect();
                         if due.is_empty() || list.len() == capacity {
                             break;
                         }
+                        subtracted.push((pass, due.iter().map(|d| d.payload.bits()).collect()));
                         for d in &due {
                             subtract(&mut audio, d, skip, &config.subtract, &mut sub_scratch)
                                 .unwrap();
@@ -829,18 +836,20 @@ fn passes_by_hand_on_threads_match_decode_passes() {
                     results.sort_by_key(|r| r.0);
                     let crc = results.iter().filter(|r| r.2).count();
                     let ordered: Vec<CandidateResult> = results.into_iter().map(|r| r.1).collect();
-                    listed += ordered
-                        .iter()
-                        .filter(|r| matches!(r, Ok(d) if d.tier2()))
-                        .count();
+                    listed.extend(ordered.iter().filter_map(|r| match r {
+                        Ok(d) if d.tier2() => Some((pass, d.payload.bits())),
+                        _ => None,
+                    }));
                     list.merge(&ordered).unwrap();
                     list.count_first_attempt_crc_failures(crc);
                     let now = list.finish_payloads();
-                    confirmed += tiers
-                        .iter()
-                        .zip(now)
-                        .filter(|(&t, e)| t && !e.tier2())
-                        .count();
+                    confirmed.extend(
+                        tiers
+                            .iter()
+                            .zip(now)
+                            .filter(|(&t, e)| t && !e.tier2())
+                            .map(|(_, e)| (pass, e.payload.bits())),
+                    );
                     if pass == 1 {
                         first_report = Some(dec.report(&list));
                     }
@@ -870,8 +879,20 @@ fn passes_by_hand_on_threads_match_decode_passes() {
                         .all(|(a, b)| a.to_bits() == b.to_bits()),
                     "{at}"
                 );
-                if name == tier2.0 && skip == 0 {
-                    assert!(listed >= 1 && confirmed >= 1, "{at}: {listed} {confirmed}");
+                if name == tier2.0 {
+                    // One tier-2 decode, listed in pass 1 and not subtracted
+                    // before pass 2; pass 2 confirms it, and it is
+                    // subtracted before pass 3, after pass 2's own decodes.
+                    let [(1, p)] = listed[..] else {
+                        panic!("{at}: tier 2 listed {listed:x?}")
+                    };
+                    assert_eq!(confirmed, [(2, p)], "{at}");
+                    let passes: Vec<u8> = subtracted.iter().map(|s| s.0).collect();
+                    assert_eq!(passes, [2, 3], "{at}");
+                    assert!(!subtracted[0].1.contains(&p), "{at}");
+                    let third = &subtracted[1].1;
+                    assert_eq!(third.last(), Some(&p), "{at}");
+                    assert_eq!(third.iter().filter(|&&q| q == p).count(), 1, "{at}");
                 }
             }
         }

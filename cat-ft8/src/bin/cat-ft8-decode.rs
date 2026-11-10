@@ -32,7 +32,7 @@
 //! candidates that the first attempt fails on
 //! (`decode::DecodeConfig::retry`; 10 in `host` and `small`, 0 turns it
 //! off). A tier-2 decode's line ends with `"tier2": true`. `lone=X` runs pass 2 after a
-//! single pass-1 decode only if its SNR is at least X dB
+//! single pass-1 decode to subtract only if its SNR is at least X dB
 //! (`decode::DecodeConfig::lone_decode_min_snr`; `host` has −17, `small`
 //! runs one pass); `lone=off` always runs it. `--profile` adds per-pass keys when more than one
 //! pass is configured.
