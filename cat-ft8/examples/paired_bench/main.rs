@@ -26,13 +26,17 @@
 //! cargo run --release -p cat-ft8 --features profile --example paired_bench -- subcost CONFIG [SUB] [SLOTS] [RUNS]
 //! cargo run --release -p cat-ft8 --features profile --example paired_bench -- osdlib CONFIG [SLOTS] [RUNS]
 //! cargo run --release -p cat-ft8 --features profile --example paired_bench -- osdcal CONFIG RANKS OUTFILE PREFIX FROM TO
+//! cargo run --release -p cat-ft8 --features profile --example paired_bench -- osdlater CONFIG OUTFILE PREFIX FROM TO
+//! cargo run --release -p cat-ft8 --features profile --example paired_bench -- osdlater sum N FILE...
 //! cargo run --release -p cat-ft8 --features profile --example paired_bench -- osdpath CONFIG C:T [SLOTS] [RUNS] [BLOCK]
 //! cargo run --release -p cat-ft8 --features profile --example paired_bench -- osdinput CONFIG SLOT PASS FILE
 //! ```
 //!
 //! (`osd`, `osdcost`, `osdplaus`, `osdcheck` and `osddump` are the OSD
 //! sizing round's, in `osdsize.rs`; `osdlib` times the decoder's OSD-1
-//! there too, `osdcal` is described in `osdcal.rs`, and `osdpath` and
+//! there too, `osdcal` is described in `osdcal.rs`, `osdlater` (the
+//! empty-slot count of the later attempts' OSD, for the false-decode
+//! bound of N1's and N2's stages together) in `osdlater.rs`, and `osdpath` and
 //! `osdinput` in `osdpath.rs`.)
 //!
 //! **Sets** (encoder-made; each slot's seed comes from its set, block and
@@ -246,6 +250,7 @@ mod compare;
 mod cost;
 mod osd;
 mod osdcal;
+mod osdlater;
 mod osdpath;
 mod osdsize;
 mod record;
@@ -481,6 +486,22 @@ fn main() -> ExitCode {
             .and_then(|s| num(3, 5).and_then(|r| osdsize::osd_cost(c, s, r)))
             .map(|()| true),
         (Some("osddump"), Some(c), Some(f)) => osdsize::osd_dump(c, Path::new(f)).map(|()| true),
+        (Some("osdlater"), Some("sum"), Some(n)) => n
+            .parse::<f64>()
+            .map_err(|e| format!("{n}: {e}"))
+            .and_then(|n| {
+                let files: Vec<&str> = args[3..].iter().map(String::as_str).collect();
+                osdlater::osd_later_sum(n, &files)
+            })
+            .map(|()| true),
+        (Some("osdlater"), Some(c), Some(out)) => match arg(3) {
+            Some(prefix) => num(4, 0).and_then(|from| {
+                num(5, from).and_then(|to| {
+                    osdlater::osd_later(c, Path::new(out), prefix, from, to).map(|()| true)
+                })
+            }),
+            _ => Err("osdlater CONFIG OUTFILE PREFIX FROM TO, or osdlater sum N FILE...".into()),
+        },
         (Some("osdcal"), Some(c), Some(r)) => match (arg(3), arg(4)) {
             (Some(out), Some(prefix)) => num(5, 0).and_then(|from| {
                 num(6, from).and_then(|to| {

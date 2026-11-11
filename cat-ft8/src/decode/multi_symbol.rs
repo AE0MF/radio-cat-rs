@@ -323,7 +323,7 @@ pub(crate) fn tone_values(
 /// line, so that the tone values (5 056 bytes) are on the stack only while
 /// it runs.
 #[inline(never)]
-pub(crate) fn candidate_soft_bits(
+pub fn candidate_soft_bits(
     audio: &[f32],
     skip: usize,
     t0: i32,
@@ -404,7 +404,7 @@ pub(crate) fn soft_bits(cells: &Cells, erased: u128, target: f32, llr: &mut [f32
 
 /// Symbol 0's first slot sample for a candidate at `start_row`, refined
 /// by `frac_row` rows, to the nearest sample.
-pub(crate) fn start_sample(start_row: i16, frac_row: f32) -> i32 {
+pub fn start_sample(start_row: i16, frac_row: f32) -> i32 {
     let x = ROW_ZERO_SYMBOL_START as f32 + HOP as f32 * (f32::from(start_row) + frac_row);
     floor_small(x + 0.5)
 }

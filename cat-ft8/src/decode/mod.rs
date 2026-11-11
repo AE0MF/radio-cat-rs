@@ -29,7 +29,7 @@
 //! passes"); [`Decoder::decode_further_passes`] runs the passes after a
 //! first pass fed as the audio arrived.
 //!
-//! The stages (`sync`, `soft`, `bp`, `osd`) are crate-private; the `profile`
+//! The stages (`sync`, `soft`, `bp`, `osd`, `multi_symbol`) are crate-private; the `profile`
 //! feature makes them public for measurement benches only.
 
 #[cfg(feature = "profile")]
@@ -41,6 +41,10 @@ pub mod decoder;
 pub(crate) mod fft;
 pub mod frontend;
 pub(crate) mod math;
+#[cfg(feature = "profile")]
+#[doc(hidden)]
+pub mod multi_symbol;
+#[cfg(not(feature = "profile"))]
 pub(crate) mod multi_symbol;
 #[cfg(feature = "profile")]
 #[doc(hidden)]

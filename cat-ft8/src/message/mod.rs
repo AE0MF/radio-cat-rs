@@ -171,7 +171,7 @@ impl Payload {
     /// neither hashed nor suffixed: neither `c28` field in the 22-bit hash
     /// range and both `/R` bits clear (type 2's `/P` is another type). Read
     /// from the fields (`c28 r1 c28 r1 R1 g15 i3`), not from text.
-    pub(crate) fn is_plain_standard(&self) -> bool {
+    pub fn is_plain_standard(&self) -> bool {
         // From the words: bits 49–76 (`c28`), 48 (`r1`), 20–47 (`c28`), 19
         // (`r1`) of the 77, no `u128` (a Cortex-M33 pays for its shifts).
         let [w0, w1, w2] = self.0;
