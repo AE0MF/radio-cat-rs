@@ -3550,7 +3550,8 @@ set needs a new plan).
 - The 800 WAV slots with the generator's transmitted messages.
 - The corpus's seed-2 sets are not used. `spread-a1`, `spread-a1x`,
   `spreadlow-a1` and the seed-101 sets are development data now: run
-  and reported (host and small), not judged.
+  and reported (host and small); `spread-a1` is also judged by N1's
+  standing rule (R1), which claims no gain there.
 
 Configurations `host`, `host,passes=1`, `small`; B and C. Recorded as
 in N1, plus the new attempt's and OSD-2's runs and decodes per slot.
@@ -3562,6 +3563,7 @@ in N1, plus the new attempt's and OSD-2's runs and decodes per slot.
 | F1 | No new false decodes on signal data | 0 in every set, pass and configuration; judged against the generator's transmitted messages where the set has them (every synthetic set, `spreadlow-a2` and the 800 WAV slots) and against the reference's depth-2 and depth-3 output otherwise |
 | F2 | Empty slots | host: total U95(F) × n_c / C_a ≤ 1 × 10⁻⁵ on `snsa2e0001–3000`, F every false decode C makes there (N1's and N2's stages together), C_a the OSD runs counted there, n_c the OSD runs per slot of C on `snsa2` `crowded`, measured again |
 | O1 | Off-air | each of host and host one pass, pooled over the two new sessions, against the reference's depth-3 list: lost − gained ≤ 0; no new decode outside the reference's depth-2 and depth-3 output |
+| R1 | Standing spread set | N1's rule on the `spread-a1` main grid, host and small: lost − gained ≤ 2·√(lost + gained), and K not lower than B's by more than 0.03 |
 | G1 | Spread gain | `spread-a2` main grid, host: gained − lost ≥ ⌈0.5 × 32/360 × 900⌉ = 40; at each fdop gained ≥ lost |
 | G2 | Against the reference | K on the `spread-a2` main grid ≥ 0.211 (0.5 × K_dev) |
 | G3 | Bench gain | pooled `snsa2` crowded+wide+fading new decodes per slot (host, three passes) ≥ 0.2835, and at or below −17 dB ≥ 0.1115 (0.5 × development) |
