@@ -17,7 +17,10 @@
 //! "Soft-decision decoding of linear block codes based on ordered
 //! statistics", IEEE Trans. Inf. Theory 41(5), 1995). The decoder runs it
 //! on a candidate belief propagation has failed on, when
-//! [`DecodeConfig::osd`](super::DecodeConfig::osd) asks for it.
+//! [`DecodeConfig::osd`](super::DecodeConfig::osd) asks for it; and
+//! order 2 restricted to the least reliable basis rows ([`order2`]), on
+//! the second attempt's soft bits where
+//! [`DecodeConfig::order2`](super::DecodeConfig::order2) asks for it.
 //!
 //! Positions are ordered by reliability (|value|, largest first, ties to
 //! the lower index). Gauss–Jordan elimination over GF(2) on the
@@ -143,24 +146,88 @@ pub struct Order1 {
     pub distance: u32,
 }
 
+/// OSD-2's result beyond order 1 ([`order2`]): the least-D codeword with
+/// two basis rows flipped, where it beats order 1's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Order2 {
+    /// The two flipped basis rows, in order.
+    pub rows: [u8; 2],
+    /// Its discrepancy D.
+    pub d: f32,
+    /// Its 91-bit message part (payload and CRC), first bit most
+    /// significant.
+    pub a91: u128,
+    /// Positions where it differs from the hard decisions.
+    pub distance: u32,
+}
+
+/// What order 2 needs of order 1's search: the order-0 codeword, its
+/// differences from the hard decisions, and its D.
+struct Order0 {
+    cw: Bits,
+    diff: Bits,
+    d: f32,
+}
+
 /// Whether the elimination tests each row's bit with a branch (32-bit
 /// targets) or masks the XOR (64-bit hosts); see `clear`.
 const TARGET_BRANCH: bool = cfg!(not(target_pointer_width = "64"));
 
 /// OSD-1 on `values` (positive favours 0): the least-D codeword.
 pub fn order1(values: &[f32; N], scratch: &mut OsdScratch) -> Order1 {
-    order1_form::<TARGET_BRANCH>(values, scratch)
+    order1_form::<TARGET_BRANCH>(values, scratch).0
 }
 
 /// [`order1`] with the elimination's other form (measurement only: the
 /// same result, for timing the per-target choice).
 #[cfg(feature = "profile")]
 pub fn order1_other_form(values: &[f32; N], scratch: &mut OsdScratch) -> Order1 {
-    order1_form::<{ !TARGET_BRANCH }>(values, scratch)
+    order1_form::<{ !TARGET_BRANCH }>(values, scratch).0
 }
 
+/// OSD-2 restricted to the least reliable basis rows: [`order1`]'s search,
+/// then every pair of the last `rows` basis rows (the basis positions of
+/// least reliability; `rows` at most 91 counts: 32 gives 496 pairs).
+/// Returns order 1's result, and the least-D pair where its D is below
+/// order 1's (ties to the first pair: rows (i, j), i < j, by i then j).
+/// `rows` below 2 is order 1 alone.
+pub fn order2(
+    values: &[f32; N],
+    scratch: &mut OsdScratch,
+    rows: usize,
+) -> (Order1, Option<Order2>) {
+    let (first, order0) = order1_form::<TARGET_BRANCH>(values, scratch);
+    let basis = &scratch.rows;
+    let s = &scratch.s;
+    let mut d = first.d;
+    let mut pick = None;
+    for i in K - rows.min(K)..K {
+        for j in i + 1..K {
+            let dij = order0.d + row_sum(s, &xor(&basis[i], &basis[j]));
+            if dij < d {
+                d = dij;
+                pick = Some((i, j));
+            }
+        }
+    }
+    let pair = pick.map(|(i, j)| {
+        let r = xor(&basis[i], &basis[j]);
+        Order2 {
+            rows: [i as u8, j as u8],
+            d,
+            a91: message_part(&xor(&order0.cw, &r)),
+            distance: xor(&order0.diff, &r).iter().map(|w| w.count_ones()).sum(),
+        }
+    });
+    (first, pair)
+}
+
+/// OSD-1, and the order-0 codeword for [`order2`].
 #[inline(always)]
-fn order1_form<const BRANCH: bool>(values: &[f32; N], scratch: &mut OsdScratch) -> Order1 {
+fn order1_form<const BRANCH: bool>(
+    values: &[f32; N],
+    scratch: &mut OsdScratch,
+) -> (Order1, Order0) {
     let OsdScratch {
         rows,
         s,
@@ -218,12 +285,18 @@ fn order1_form<const BRANCH: bool>(values: &[f32; N], scratch: &mut OsdScratch) 
         }
         None => (cw0, d0),
     };
-    Order1 {
+    let best = Order1 {
         pick,
         d,
         a91: message_part(&cw),
         distance: diff.iter().map(|w| w.count_ones()).sum(),
-    }
+    };
+    let order0 = Order0 {
+        cw: cw0,
+        diff: d0,
+        d: d_0,
+    };
+    (best, order0)
 }
 
 /// `order` = the positions by |value|, largest first, ties to the lower

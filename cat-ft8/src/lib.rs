@@ -101,7 +101,7 @@
 //!
 //! # Decode command output (format version 0)
 //!
-//! `cat-ft8-decode FILE.wav [--config host|small[,passes=N][,osd=C:T[:T2]|off][,retry=N][,msd=S:T2|off][,lone=X|off]] [--raw] [--profile]`
+//! `cat-ft8-decode FILE.wav [--config host|small[,passes=N][,osd=C:T[:T2]|off][,osd2=L:T2|off][,retry=N][,msd=S:T2|off][,lone=X|off]] [--raw] [--profile]`
 //! reads a 12 kHz mono 16-bit PCM WAV file. Its first 15 s are the slot: a
 //! shorter file is decoded as a partial slot, and samples after 15 s are
 //! ignored (and not read). Other sample rates and channel counts are
@@ -120,7 +120,12 @@
 //! `,osd=C:T` sets the ordered-statistics decoding
 //! (`decode::DecodeConfig::with_osd` with `decode::OsdConfig::new(C, T)`;
 //! `osd=off` or `osd=0:T` turns it off; `,osd=C:T:T2` adds a second tier
-//! up to T2 bits, `decode::OsdConfig::with_tier2`); `,retry=N` sets
+//! up to T2 bits, `decode::OsdConfig::with_tier2`); `,osd2=L:T2` sets
+//! `decode::DecodeConfig::with_order2` with `decode::Order2Config::new(L,
+//! T2)` (order 2 in the second attempt's OSD over pairs of the L least
+//! reliable basis rows, its codewords' second tier up to T2 bits, where
+//! OSD runs; off in both configurations) and `,osd2=off` turns it off;
+//! `,retry=N` sets
 //! `decode::DecodeConfig::with_retry` (a second attempt on those of each
 //! pass's first N candidates that the first attempt fails on; 0 turns it
 //! off); `,msd=S:T2` sets `decode::DecodeConfig::with_multi_symbol` with

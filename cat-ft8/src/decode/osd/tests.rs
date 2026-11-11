@@ -183,3 +183,125 @@ fn zero_input_gives_the_zero_codeword() {
         );
     }
 }
+
+#[test]
+fn order2_finds_the_least_discrepancy_pair_of_the_last_rows() {
+    const ROWS: usize = 12;
+    let mut r = Noise(17);
+    let mut s = Box::new(OsdScratch::new());
+    let (mut pairs, mut truth_by_pair) = (0, 0);
+    for t in 0..600 {
+        let (truth, v) = noisy(&mut r, 0.5 + t as f64 * 0.001);
+        let first = order1(&v, &mut s);
+        let (again, pair) = order2(&v, &mut s, ROWS);
+        assert_eq!(again, first, "trial {t}");
+        let mut hard = [0; WORDS];
+        for (i, &x) in v.iter().enumerate() {
+            hard[i / WB] |= Word::from(x < 0.0) << (i % WB);
+        }
+        // Every pair of the last rows, directly: the order-0 codeword
+        // (the hard decisions on the basis) with both rows flipped.
+        let mut cw0 = [0; WORDS];
+        for (row, &p) in s.rows.iter().zip(s.pivot.iter()) {
+            if get(&hard, usize::from(p)) {
+                cw0 = xor(&cw0, row);
+            }
+        }
+        let discrepancy = |cw: &Bits| -> f32 {
+            let diff = xor(cw, &hard);
+            (0..N).filter(|&i| get(&diff, i)).map(|i| v[i].abs()).sum()
+        };
+        let mut least = f32::MAX;
+        for i in K - ROWS..K {
+            for j in i + 1..K {
+                least = least.min(discrepancy(&xor(&xor(&cw0, &s.rows[i]), &s.rows[j])));
+            }
+        }
+        let tolerance = 1e-4 * least.max(1.0);
+        match pair {
+            None => assert!(least >= first.d - tolerance, "trial {t}"),
+            Some(p) => {
+                pairs += 1;
+                assert!(
+                    p.d < first.d && (p.d - least).abs() <= tolerance,
+                    "trial {t}"
+                );
+                let [i, j] = p.rows.map(usize::from);
+                assert!(K - ROWS <= i && i < j && j < K, "trial {t}");
+                let cw = xor(&xor(&cw0, &s.rows[i]), &s.rows[j]);
+                assert_eq!(cw, bits_of(&encode(p.a91)), "trial {t}");
+                let diff = xor(&cw, &hard);
+                assert_eq!(p.distance, diff.iter().map(|w| w.count_ones()).sum::<u32>());
+                truth_by_pair += usize::from(cw == truth && bits_of(&encode(first.a91)) != truth);
+            }
+        }
+    }
+    // Pairs beat order 1 on some inputs, and recover the truth on some
+    // that order 1 misses.
+    assert!(pairs >= 20 && truth_by_pair >= 3, "{pairs} {truth_by_pair}");
+}
+
+#[test]
+fn order2_below_two_rows_is_order1() {
+    let mut r = Noise(19);
+    let mut s = Box::new(OsdScratch::new());
+    for t in 0..20 {
+        let (_, v) = noisy(&mut r, 0.6);
+        let first = order1(&v, &mut s);
+        for rows in [0, 1] {
+            assert_eq!(order2(&v, &mut s, rows), (first, None), "trial {t}");
+        }
+        // More rows than the basis has: all 91.
+        assert_eq!(order2(&v, &mut s, 200), order2(&v, &mut s, K), "trial {t}");
+    }
+}
+
+#[test]
+fn order2_ties_go_to_the_first_pair_and_never_beat_order1() {
+    // Values on a coarse grid: every D is a sum of halves, exact in
+    // `f32`, so pairs tie with each other and with order 1.
+    const ROWS: usize = 16;
+    let mut r = Noise(23);
+    let mut s = Box::new(OsdScratch::new());
+    let (mut tied, mut pairs) = (0, 0);
+    for t in 0..400 {
+        let (_, mut v) = noisy(&mut r, 0.9);
+        for x in v.iter_mut() {
+            *x = (*x * 2.0).round() / 2.0;
+        }
+        let (first, pair) = order2(&v, &mut s, ROWS);
+        let mut hard = [0; WORDS];
+        for (i, &x) in v.iter().enumerate() {
+            hard[i / WB] |= Word::from(x < 0.0) << (i % WB);
+        }
+        let mut cw0 = [0; WORDS];
+        for (row, &p) in s.rows.iter().zip(s.pivot.iter()) {
+            if get(&hard, usize::from(p)) {
+                cw0 = xor(&cw0, row);
+            }
+        }
+        let discrepancy = |cw: &Bits| -> f32 {
+            let diff = xor(cw, &hard);
+            (0..N).filter(|&i| get(&diff, i)).map(|i| v[i].abs()).sum()
+        };
+        // The first pair in row order with the least D, if below order 1's.
+        let mut want: Option<([u8; 2], f32)> = None;
+        let mut at_least = 0;
+        for i in K - ROWS..K {
+            for j in i + 1..K {
+                let d = discrepancy(&xor(&xor(&cw0, &s.rows[i]), &s.rows[j]));
+                if want.map_or(true, |(_, w)| d < w) {
+                    want = Some(([i as u8, j as u8], d));
+                    at_least = 1;
+                } else if want.is_some_and(|(_, w)| d == w) {
+                    at_least += 1;
+                }
+            }
+        }
+        let want = want.filter(|&(_, d)| d < first.d);
+        assert_eq!(pair.map(|p| (p.rows, p.d)), want, "trial {t}");
+        pairs += usize::from(want.is_some());
+        tied += usize::from(want.is_some() && at_least > 1);
+    }
+    assert!(pairs >= 10 && tied >= 3, "{pairs} {tied}");
+}

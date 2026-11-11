@@ -109,6 +109,7 @@ fn decodes_print_one_json_object_each() {
         &["--config", "host,osd=10:21"][..],
         &["--config", "small,passes=1,osd=25:21"][..],
         &["--config", "host,msd=3000:28"][..],
+        &["--config", "host,osd2=32:28"][..],
     ] {
         let mut got = lines(&decode_cmd(&path, config));
         got.sort_by(|a, b| a["freq"].as_f64().partial_cmp(&b["freq"].as_f64()).unwrap());
@@ -150,6 +151,10 @@ fn decodes_print_one_json_object_each() {
         ("small", "small,msd=off"),
         ("host,retry=0", "host,retry=0,msd=0:28"),
         ("host", "host,msd=2147483647:28"),
+        ("host", "host,osd2=off"),
+        ("host", "host,osd2=0:28"),
+        ("host", "host,osd2=1:28"),
+        ("small", "small,osd2=32:28"),
     ] {
         let a = decode_cmd(&path, &["--raw", "--config", plain]);
         let b = decode_cmd(&path, &["--raw", "--config", osd]);
@@ -451,7 +456,7 @@ fn unusable_files_and_arguments_are_errors() {
     fail(
         decode_cmd(&rate, &["--config", "fast"]),
         2,
-        "--config needs host or small[,passes=N][,osd=C:T[:T2]|off][,retry=N][,msd=S:T2|off][,lone=X|off], not",
+        "--config needs host or small[,passes=N][,osd=C:T[:T2]|off][,osd2=L:T2|off][,retry=N][,msd=S:T2|off][,lone=X|off], not",
     );
     fail(
         decode_cmd(&rate, &["--config", "host,passes=4"]),
@@ -484,6 +489,10 @@ fn unusable_files_and_arguments_are_errors() {
         "host,msd=3000:256",
         "host,msd=3000:28:1",
         "host,msd=on",
+        "host,osd2=32",
+        "host,osd2=x:28",
+        "host,osd2=32:256",
+        "host,osd2=on",
         "host,lone=x",
         "host,lone=NaN",
         "host,lone=inf",

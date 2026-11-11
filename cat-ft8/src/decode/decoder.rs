@@ -217,6 +217,14 @@ pub struct DecodeConfig {
     /// [`Decoder::decode_candidate`] never run it. `None` (both presets)
     /// turns it off, and the output is then as without it.
     pub multi_symbol: Option<MultiSymbolConfig>,
+    /// Order 2 in the second attempt's OSD, where OSD runs on the
+    /// candidate ([`DecodeConfig::osd`]; see [`Order2Config`]). **Only
+    /// where the candidate decode has the slot's audio**, as for
+    /// [`DecodeConfig::multi_symbol`]: the passes and
+    /// [`Decoder::decode_candidate_with_audio`]; [`Decoder::decode`] and
+    /// [`Decoder::decode_candidate`] run OSD-1 alone. `None` (both
+    /// presets) turns it off, and the output is then as without it.
+    pub order2: Option<Order2Config>,
 }
 
 /// Ordered-statistics decoding of order 1 (OSD-1) after belief propagation
@@ -347,6 +355,43 @@ impl MultiSymbolConfig {
     }
 }
 
+/// Order 2 in the second attempt's OSD, for [`DecodeConfig::order2`]:
+/// after OSD-1's search on the second attempt's soft bits, every pair of
+/// the [`Order2Config::rows`] least reliable basis rows is flipped too (32
+/// rows: 496 pairs), reusing OSD-1's elimination. The pairs' least-D
+/// codeword, where it beats OSD-1's, is tested first, with the first tier
+/// at [`OsdConfig::max_distance`] and its own second tier (plain standard
+/// messages only) up to [`Order2Config::tier2_max_distance`]; if it is no
+/// decode, OSD-1's codeword is tested with [`OsdConfig`]'s tiers, as
+/// without order 2. The first attempt's OSD and the multi-symbol
+/// attempt's are order 1 only. Reported as [`Stage::Osd2`] in place of
+/// [`Stage::Osd`].
+///
+/// It reads no audio, but runs only where the candidate decode has it
+/// (the passes), with the multi-symbol attempt: the host configurations,
+/// for which it was measured. [`Decoder::decode`], the decode from the
+/// spectrogram alone that small targets use, is as without it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Order2Config {
+    /// The least reliable basis rows whose pairs are flipped (below 2:
+    /// none; above 91: 91).
+    pub rows: u8,
+    /// The largest Hamming distance of an order-2 codeword's second tier.
+    pub tier2_max_distance: u8,
+}
+
+impl Order2Config {
+    /// Pairs of the `rows` least reliable basis rows, the second tier up
+    /// to `tier2_max_distance` bits.
+    pub const fn new(rows: u8, tier2_max_distance: u8) -> Self {
+        Order2Config {
+            rows,
+            tier2_max_distance,
+        }
+    }
+}
+
 impl DecodeConfig {
     /// Hosts: sum-product, 30 rounds, LLR scale 4, 100 candidates; three
     /// passes ([`Decoder::decode_passes`]) with 50 candidates in each
@@ -397,6 +442,7 @@ impl DecodeConfig {
         osd: Some(OsdConfig::new(10, 21).with_tier2(31)),
         retry: 10,
         multi_symbol: None,
+        order2: None,
     };
 
     /// Small targets: normalised min-sum, which costs about a third as
@@ -494,6 +540,12 @@ impl DecodeConfig {
     /// [`DecodeConfig::retry`].
     pub const fn with_retry(self, retry: u16) -> Self {
         DecodeConfig { retry, ..self }
+    }
+
+    /// With order 2 in the second attempt's OSD `order2` (`None`: off);
+    /// see [`Order2Config`].
+    pub const fn with_order2(self, order2: Option<Order2Config>) -> Self {
+        DecodeConfig { order2, ..self }
     }
 
     /// With the multi-symbol attempt `multi_symbol` (`None`: off); see
@@ -698,7 +750,8 @@ impl Default for Decode {
 }
 
 /// The stages of one candidate's decode, reported in this order by
-/// [`Decoder::decode_candidate_staged`]. It exists for timing: a profiler
+/// [`Decoder::decode_candidate_staged`] (OSD's after each attempt it runs
+/// on, as [`Stage::Osd2`] where order 2 runs). It exists for timing: a profiler
 /// books the time since the previous report to the stage reported.
 ///
 /// A profiling surface: stages will be added as the decoder grows (for
@@ -721,6 +774,10 @@ pub enum Stage {
     /// The second attempt's soft bits and belief propagation (only when
     /// [`DecodeConfig::retry`] runs it, after the first attempt failed).
     SecondAttempt,
+    /// Ordered-statistics decoding with order 2 on the second attempt's
+    /// soft bits ([`DecodeConfig::order2`]), in place of [`Stage::Osd`]
+    /// there.
+    Osd2,
     /// The multi-symbol attempt's soft bits and belief propagation (only
     /// when [`DecodeConfig::multi_symbol`] runs it, after the second
     /// attempt failed).
@@ -732,12 +789,13 @@ pub enum Stage {
 
 impl Stage {
     /// Every stage, in the order they first run.
-    pub const ALL: [Stage; 7] = [
+    pub const ALL: [Stage; 8] = [
         Stage::Refine,
         Stage::SoftBits,
         Stage::BeliefPropagation,
         Stage::Osd,
         Stage::SecondAttempt,
+        Stage::Osd2,
         Stage::MultiSymbol,
         Stage::Snr,
     ];
@@ -750,14 +808,15 @@ impl Stage {
             Stage::BeliefPropagation => 2,
             Stage::Osd => 3,
             Stage::SecondAttempt => 4,
-            Stage::MultiSymbol => 5,
-            Stage::Snr => 6,
+            Stage::Osd2 => 5,
+            Stage::MultiSymbol => 6,
+            Stage::Snr => 7,
         }
     }
 
     /// A short snake-case name (`refine`, `soft_bits`,
-    /// `belief_propagation`, `osd`, `second_attempt`, `multi_symbol`,
-    /// `snr`).
+    /// `belief_propagation`, `osd`, `second_attempt`, `osd2`,
+    /// `multi_symbol`, `snr`).
     pub const fn name(self) -> &'static str {
         match self {
             Stage::Refine => "refine",
@@ -765,6 +824,7 @@ impl Stage {
             Stage::BeliefPropagation => "belief_propagation",
             Stage::Osd => "osd",
             Stage::SecondAttempt => "second_attempt",
+            Stage::Osd2 => "osd2",
             Stage::MultiSymbol => "multi_symbol",
             Stage::Snr => "snr",
         }
@@ -1246,6 +1306,8 @@ impl<'a> Decoder<'a> {
             .config
             .osd
             .filter(|cfg| index < usize::from(cfg.candidates));
+        // Order 2 on the second attempt, where it may run.
+        let order2 = audio.and(self.config.order2);
         // The multi-symbol attempt, where it may run on this candidate.
         let multi_symbol = match (audio, self.config.multi_symbol) {
             (Some((audio, skip)), Some(cfg)) if c.score >= cfg.min_score => {
@@ -1301,9 +1363,16 @@ impl<'a> Decoder<'a> {
                 Attempt::MultiSymbol(..) => Stage::MultiSymbol,
             });
             if let (Err(failure), Some(cfg)) = (decoded, osd) {
-                decoded =
-                    osd_decode(llr, work.osd(), rounds, cfg.max_distance, tier2).ok_or(failure);
-                done(Stage::Osd);
+                let t1 = cfg.max_distance;
+                let (osd_decoded, stage) = match (attempt, order2) {
+                    (Attempt::Amplitude, Some(o2)) => (
+                        osd2_decode(llr, work.osd(), rounds, t1, tier2, o2),
+                        Stage::Osd2,
+                    ),
+                    _ => (osd_decode(llr, work.osd(), rounds, t1, tier2), Stage::Osd),
+                };
+                decoded = osd_decoded.ok_or(failure);
+                done(stage);
             }
             let next = match attempt {
                 Attempt::First => Some(Attempt::Amplitude),
@@ -1747,6 +1816,39 @@ fn osd_decode(
         max_distance,
         tier2_max_distance,
     )
+}
+
+/// OSD-2 on the second attempt's soft bits `llr` ([`Order2Config`]): OSD-1
+/// with order 2 over the least reliable basis rows, then
+/// [`osd2_accept`]. Out of line, as [`osd_decode`].
+#[inline(never)]
+fn osd2_decode(
+    llr: &[f32; N],
+    scratch: &mut OsdScratch,
+    bp_rounds: u8,
+    max_distance: u8,
+    tier2_max_distance: u8,
+    order2: Order2Config,
+) -> Option<BpDecode> {
+    let (best, pair) = osd::order2(llr, scratch, usize::from(order2.rows));
+    let pair = pair.map(|p| (p.a91, p.distance));
+    let tiers = (max_distance, tier2_max_distance, order2.tier2_max_distance);
+    osd2_accept((best.a91, best.distance), pair, bp_rounds, tiers)
+}
+
+/// Order 2's decision: the pair's codeword (`(a91, distance)`, where it
+/// beat OSD-1's) under the first tier and order 2's second tier; if it is
+/// no decode, OSD-1's codeword under the first tier and OSD-1's second.
+/// `tiers` is (first tier, OSD-1's second, order 2's second).
+fn osd2_accept(
+    best: (u128, u32),
+    pair: Option<(u128, u32)>,
+    bp_rounds: u8,
+    tiers: (u8, u8, u8),
+) -> Option<BpDecode> {
+    let (t1, t2, o2) = tiers;
+    pair.and_then(|(a91, d)| osd_accept(a91, d, bp_rounds, t1, o2))
+        .or_else(|| osd_accept(best.0, best.1, bp_rounds, t1, t2))
 }
 
 /// The tests an OSD codeword (message part `a91`, `distance` bits from

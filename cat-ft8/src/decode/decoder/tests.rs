@@ -903,6 +903,7 @@ fn staged_decoding_reports_its_stages_and_gives_the_same_result() {
             "belief_propagation",
             "osd",
             "second_attempt",
+            "osd2",
             "multi_symbol",
             "snr"
         ]
@@ -2558,4 +2559,96 @@ fn every_attempts_crc_failure_is_counted() {
             (1 + usize::from(earlier), 1)
         );
     }
+}
+
+/// Seeded −19.5 dB signals no attempt decodes with OSD-1 alone: order 2
+/// on the second attempt decodes one in the first tier (18 bits) and one
+/// in its second (27 bits), not with that tier's limit below 27, nor with
+/// fewer than two rows, nor without the audio (`decode`).
+#[test]
+fn order_2_on_the_second_attempt_recovers_what_order_1_missed() {
+    let base = DecodeConfig::HOST.with_passes(1);
+    let order2 = |rows: u8, tier2: u8| base.with_order2(Some(Order2Config::new(rows, tier2)));
+    for (seed, distance, tier2) in [(103, 18, false), (102, 27, true)] {
+        let s = lone_weak_slot(-19.5, seed);
+        let (without, ..) = passes(&s, 0, base);
+        assert!(without.is_empty(), "seed {seed}");
+        let mut stages = Vec::new();
+        let (with, ..) = passes_into(&s, 0, order2(32, 28), HOST_DECODES, |e| {
+            if let PassEvent::Step {
+                step: PassStep::Candidate(st),
+                ..
+            } = e
+            {
+                stages.push(*st);
+            }
+            ControlFlow::Continue(())
+        });
+        assert_eq!(with.len(), 1, "seed {seed}");
+        assert!(stages.contains(&Stage::Osd2), "seed {seed}");
+        let d = with[0];
+        assert_eq!(
+            (d.hard_errors, d.tier2(), d.rounds),
+            (distance, tier2, 30),
+            "seed {seed}"
+        );
+        let (lower, ..) = passes(&s, 0, order2(32, 26));
+        assert_eq!(lower.len(), usize::from(!tier2), "seed {seed}");
+        for rows in [0, 1] {
+            let (none, ..) = passes(&s, 0, order2(rows, 28));
+            assert!(none.is_empty(), "seed {seed}");
+        }
+        let mut b = Bufs::new(Band::DEFAULT);
+        let mut dec = b.decoder(order2(32, 28));
+        dec.feed(&s);
+        let mut store = [Decode::EMPTY; 8];
+        let mut list = DecodeList::new(&mut store);
+        dec.decode(&mut Box::new(CandidateScratch::new()), &mut list);
+        assert!(list.is_empty(), "seed {seed}");
+    }
+}
+
+/// Order 2's decision: a pair that is a decode wins over OSD-1's
+/// codeword, decode or not; a pair that is no decode (its CRC fails, or
+/// beyond order 2's second tier, or not a plain standard message in it)
+/// leaves OSD-1's codeword under OSD-1's own tiers.
+#[test]
+fn order_2s_pair_comes_first_and_order_1_follows() {
+    let a91 = |m: &str| crate::crc::append_crc(&crate::encode(m, &mut NoHashes).unwrap().payload);
+    let (pair, one) = (a91("K1ABC W9XYZ -11"), a91("CQ K1ABC FN42"));
+    let tiers = (21, 31, 28);
+    let got = |best: (u128, u32), p: Option<(u128, u32)>| {
+        osd2_accept(best, p, 30, tiers).map(|d| (d.payload.bits(), d.hard_errors, d.tier2))
+    };
+    let bits = |a: u128| a >> 14;
+    // Both decodes: the pair's.
+    assert_eq!(
+        got((one, 12), Some((pair, 15))),
+        Some((bits(pair), 15, false))
+    );
+    assert_eq!(
+        got((one, 12), Some((pair, 27))),
+        Some((bits(pair), 27, true))
+    );
+    // The pair no decode: OSD-1's codeword, its second tier to 31.
+    assert_eq!(
+        got((one, 12), Some((pair ^ 1, 15))),
+        Some((bits(one), 12, false))
+    );
+    assert_eq!(
+        got((one, 30), Some((pair, 29))),
+        Some((bits(one), 30, true))
+    );
+    let hashed = a91("<PJ4/K1ABC> W9XYZ -11");
+    assert_eq!(
+        got((one, 30), Some((hashed, 25))),
+        Some((bits(one), 30, true))
+    );
+    assert_eq!(
+        got((one, 30), Some((hashed, 21))),
+        Some((bits(hashed), 21, false))
+    );
+    // No pair: OSD-1's codeword alone.
+    assert_eq!(got((one, 31), None), Some((bits(one), 31, true)));
+    assert_eq!(got((one ^ 1, 3), None), None);
 }

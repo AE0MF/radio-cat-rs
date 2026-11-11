@@ -328,9 +328,12 @@ struct Origin {
     false_other: u64,
     /// The new run's false decodes the old run did not list in that slot.
     false_absent: u64,
-    /// The new run's multi-symbol attempts, and its decodes.
+    /// The new run's multi-symbol attempts, and its decodes; its runs of
+    /// OSD with order 2, and its decodes.
     msd_attempts: u64,
     msd_decodes: u64,
+    osd2_runs: u64,
+    osd2_decodes: u64,
 }
 
 fn tally(set: &str, sa: &[SlotResult], sb: &[SlotResult]) -> Tally {
@@ -354,8 +357,10 @@ fn tally(set: &str, sa: &[SlotResult], sb: &[SlotResult]) -> Tally {
         let o = &mut t.origin;
         o.osd_runs += y.osd_runs;
         o.msd_attempts += y.msd_attempts;
+        o.osd2_runs += y.osd2_runs;
         for d in &y.decodes {
             o.msd_decodes += u64::from(d.msd);
+            o.osd2_decodes += u64::from(d.osd2);
             let true_one = sent.contains(&d.payload);
             o.osd_decodes += u64::from(d.osd);
             if !true_one {
@@ -642,6 +647,12 @@ fn compare_set(set: &str, block: &str, sa: &[SlotResult], sb: &[SlotResult], gai
             o.false_other,
             o.false_absent,
             if ok { "" } else { "  FALSE" }
+        );
+    }
+    if o.osd2_runs > 0 {
+        println!(
+            "  OSD with order 2 (new run): runs {}, decodes {}",
+            o.osd2_runs, o.osd2_decodes
         );
     }
     if o.msd_attempts > 0 {

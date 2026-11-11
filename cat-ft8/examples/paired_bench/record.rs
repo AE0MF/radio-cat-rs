@@ -61,6 +61,10 @@ pub struct DecodeRecord {
     /// OSD after it: its stage the candidate's last attempt's): saved as
     /// `"msd":true`, and left out otherwise.
     pub msd: bool,
+    /// Decoded by OSD with order 2 (`Stage::Osd2` the last stage before
+    /// `Stage::Snr`; `osd` is set too): saved as `"osd2":true`, and left
+    /// out otherwise.
+    pub osd2: bool,
 }
 
 /// The report counts saved per slot.
@@ -193,6 +197,9 @@ pub struct SlotResult {
     /// Candidates the multi-symbol attempt ran on (`"msd_attempts"`,
     /// saved only when not 0).
     pub msd_attempts: u64,
+    /// Candidates OSD with order 2 ran on (`"osd2_runs"`, saved only when
+    /// not 0; they are among `osd_runs`).
+    pub osd2_runs: u64,
 }
 
 /// `s` as a JSON string.
@@ -258,6 +265,10 @@ impl SlotResult {
                 o.truncate(o.len() - 1);
                 o.push_str(",\"msd\":true}");
             }
+            if d.osd2 {
+                o.truncate(o.len() - 1);
+                o.push_str(",\"osd2\":true}");
+            }
         }
         let c = &self.counts;
         let _ = write!(
@@ -295,6 +306,9 @@ impl SlotResult {
         }
         if self.msd_attempts > 0 {
             let _ = write!(o, ",\"msd_attempts\":{}", self.msd_attempts);
+        }
+        if self.osd2_runs > 0 {
+            let _ = write!(o, ",\"osd2_runs\":{}", self.osd2_runs);
         }
         o.push('}');
         o
@@ -350,6 +364,7 @@ impl SlotResult {
                         osd: d.get("osd").and_then(Value::as_bool).unwrap_or(false),
                         tier2: d.get("tier2").and_then(Value::as_bool).unwrap_or(false),
                         msd: d.get("msd").and_then(Value::as_bool).unwrap_or(false),
+                        osd2: d.get("osd2").and_then(Value::as_bool).unwrap_or(false),
                     })
                 })
                 .collect::<Option<_>>()?,
@@ -386,6 +401,7 @@ impl SlotResult {
                 .and_then(Value::as_u64)
                 .unwrap_or(0),
             msd_attempts: v.get("msd_attempts").and_then(Value::as_u64).unwrap_or(0),
+            osd2_runs: v.get("osd2_runs").and_then(Value::as_u64).unwrap_or(0),
             passes: match v.get("passes") {
                 None => None,
                 Some(x) => Some(
@@ -554,6 +570,8 @@ pub struct Decoded {
     pub second_attempts: u64,
     /// Candidates the multi-symbol attempt ran on, over every pass.
     pub msd_attempts: u64,
+    /// Candidates OSD with order 2 ran on, over every pass.
+    pub osd2_runs: u64,
 }
 
 /// Decodes `samples` after `skip` missing ones with `setup`, and classifies
@@ -630,6 +648,7 @@ pub fn decode_input(samples: &[f32], skip: usize, sent: &[Sent], setup: &Setup) 
         osd_runs: origins.osd_ran.len() as u64,
         second_attempts: origins.second_attempts,
         msd_attempts: origins.msd_attempts,
+        osd2_runs: origins.osd2_ran.len() as u64,
         counts: Counts {
             found: rep.candidates_found as u64,
             kept: rep.candidates_kept as u64,
@@ -649,14 +668,17 @@ pub fn decode_input(samples: &[f32], skip: usize, sent: &[Sent], setup: &Setup) 
 }
 
 /// What each candidate's stages, in the order the decoder reports them,
-/// say of it, by (pass, candidate): the candidates OSD ran on, and of the
-/// decodes, those OSD made (OSD the last stage before the SNR's) and
-/// those of the multi-symbol attempt (its stage the last attempt's before
-/// the SNR's); and how many later attempts ran.
+/// say of it, by (pass, candidate): the candidates OSD ran on (and OSD
+/// with order 2), and of the decodes, those OSD made (OSD the last stage
+/// before the SNR's; with order 2 or not) and those of the multi-symbol
+/// attempt (its stage the last attempt's before the SNR's); and how many
+/// later attempts ran.
 #[derive(Default)]
 struct Origins {
     osd_ran: BTreeSet<(u8, u16)>,
+    osd2_ran: BTreeSet<(u8, u16)>,
     osd_decoded: BTreeSet<(u8, u16)>,
+    osd2_decoded: BTreeSet<(u8, u16)>,
     msd_decoded: BTreeSet<(u8, u16)>,
     second_attempts: u64,
     msd_attempts: u64,
@@ -683,9 +705,16 @@ impl Origins {
             Stage::Osd => {
                 self.osd_ran.insert(at);
             }
+            Stage::Osd2 => {
+                self.osd_ran.insert(at);
+                self.osd2_ran.insert(at);
+            }
             Stage::Snr => {
-                if self.prev == Some(Stage::Osd) {
+                if matches!(self.prev, Some(Stage::Osd | Stage::Osd2)) {
                     self.osd_decoded.insert(at);
+                }
+                if self.prev == Some(Stage::Osd2) {
+                    self.osd2_decoded.insert(at);
                 }
                 if self.attempt == Some(Stage::MultiSymbol) {
                     self.msd_decoded.insert(at);
@@ -711,6 +740,7 @@ impl Origins {
             osd: self.osd_decoded.contains(&at),
             tier2: d.tier2(),
             msd: self.msd_decoded.contains(&at),
+            osd2: self.osd2_decoded.contains(&at),
         }
     }
 }
@@ -854,6 +884,7 @@ pub fn decode_passes_input(samples: &[f32], skip: usize, sent: &[Sent], setup: &
         osd_runs: origins.osd_ran.len() as u64,
         second_attempts: origins.second_attempts,
         msd_attempts: origins.msd_attempts,
+        osd2_runs: origins.osd2_ran.len() as u64,
     }
 }
 
@@ -936,6 +967,7 @@ pub fn decode_slot(set: &str, block: &str, index: usize, slot: &Slot, setup: &Se
         osd_runs: d.osd_runs,
         second_attempts: d.second_attempts,
         msd_attempts: d.msd_attempts,
+        osd2_runs: d.osd2_runs,
     }
 }
 
@@ -982,7 +1014,9 @@ pub fn run(spec: &str, out: &Path, sets: &str, block: &str) -> Result<(), String
 mod tests {
     use super::*;
 
-    fn slot(msd: bool, msd_attempts: u64) -> SlotResult {
+    /// A slot with one decode, its origins `msd` and `osd2`, and `n`
+    /// multi-symbol attempts and runs of OSD with order 2.
+    fn slot(msd: bool, osd2: bool, n: u64) -> SlotResult {
         SlotResult {
             set: "crowded".into(),
             block: "main".into(),
@@ -1003,6 +1037,7 @@ mod tests {
                 osd: true,
                 tier2: true,
                 msd,
+                osd2,
             }],
             counts: Counts::default(),
             bp_rounds: 90,
@@ -1011,23 +1046,40 @@ mod tests {
             passes: None,
             osd_runs: 4,
             second_attempts: 3,
-            msd_attempts,
+            msd_attempts: n,
+            osd2_runs: n,
         }
     }
 
     /// The new keys are written only when set, so records without them
     /// are as before, and read back.
     #[test]
-    fn multi_symbol_keys_are_written_only_when_set() {
-        let plain = slot(false, 0).to_json();
-        assert!(!plain.contains("msd"), "{plain}");
-        let line = slot(true, 2).to_json();
-        assert!(
-            line.contains(",\"tier2\":true,\"msd\":true}")
-                && line.ends_with(",\"msd_attempts\":2}")
-        );
-        let back = SlotResult::from_json(&serde_json::from_str(&line).unwrap()).unwrap();
-        assert!(back.decodes[0].msd && back.msd_attempts == 2 && back.second_attempts == 3);
-        assert_eq!(back.to_json(), line);
+    fn origin_keys_are_written_only_when_set() {
+        let plain = slot(false, false, 0).to_json();
+        assert!(!plain.contains("msd") && !plain.contains("osd2"), "{plain}");
+        for (msd, osd2) in [(true, false), (false, true)] {
+            let line = slot(msd, osd2, 2).to_json();
+            let tail = if msd {
+                ",\"msd\":true}"
+            } else {
+                ",\"osd2\":true}"
+            };
+            assert!(
+                line.contains(&std::format!(",\"tier2\":true{tail}")),
+                "{line}"
+            );
+            assert!(
+                line.ends_with(",\"msd_attempts\":2,\"osd2_runs\":2}"),
+                "{line}"
+            );
+            let back = SlotResult::from_json(&serde_json::from_str(&line).unwrap()).unwrap();
+            let d = &back.decodes[0];
+            assert_eq!((d.msd, d.osd2), (msd, osd2));
+            assert_eq!(
+                (back.msd_attempts, back.osd2_runs, back.second_attempts),
+                (2, 2, 3)
+            );
+            assert_eq!(back.to_json(), line);
+        }
     }
 }

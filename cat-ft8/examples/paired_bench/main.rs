@@ -97,6 +97,9 @@
 //! from the commit that set them), `small` off, and `osd=0:T` means off too. So a
 //! `host` run, and a `compare` against one, includes OSD-1 from 748f34d
 //! on; earlier `host` records are OSD-1 off (`host,osd=off` now).
+//! `osd2=L:T2` adds order 2 in the second attempt's OSD over pairs of the
+//! L least reliable basis rows, its codewords' second tier up to T2 bits
+//! (where OSD runs), and `osd2=off` removes it (off in `host` and `small`).
 //! `msd=S:T2` adds the multi-symbol attempt on those the second attempt
 //! fails on whose sync score is at least S, its OSD-1's second tier up to
 //! T2 bits, and `msd=off` removes it (off in `host` and `small`). A
@@ -254,7 +257,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use cat_ft8::decode::{
-    Band, CheckRule, DecodeConfig, MultiSymbolConfig, HOST_DECODES, SMALL_DECODES,
+    Band, CheckRule, DecodeConfig, MultiSymbolConfig, Order2Config, HOST_DECODES, SMALL_DECODES,
 };
 
 // --------------------------------------------------------------- config
@@ -347,6 +350,16 @@ pub fn parse_config(spec: &str) -> Result<Setup, String> {
                 v.parse()
                     .map_err(|_| format!("retry={v}: 0–65 535 candidates"))?,
             ),
+            "osd2" if v == "off" => s.config.with_order2(None),
+            "osd2" => {
+                let bad = || format!("osd2={v}: L:T2 (each 0–255) or off");
+                let (rows, t2) = v.split_once(':').ok_or_else(bad)?;
+                let (rows, t2): (u8, u8) = match (rows.parse(), t2.parse()) {
+                    (Ok(rows), Ok(t2)) => (rows, t2),
+                    _ => return Err(bad()),
+                };
+                s.config.with_order2(Some(Order2Config::new(rows, t2)))
+            }
             "msd" if v == "off" => s.config.with_multi_symbol(None),
             "msd" => {
                 let bad = || format!("msd={v}: S:T2 (a sync score, T2 0–255) or off");

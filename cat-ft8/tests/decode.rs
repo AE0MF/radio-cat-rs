@@ -744,13 +744,14 @@ fn multi_pass_golden_hashes() {
 /// slot has a pass-1 decode of OSD-1's second tier, not subtracted before
 /// pass 2, which confirms it, so it is subtracted before pass 3, after
 /// pass 2's own decodes: checked pass by pass with and without the
-/// missing start. The multi-symbol attempt reads the pass's audio (the
-/// residual after the first pass): checked on the crowded slot.
+/// missing start. Order 2 and the multi-symbol attempt run only with the
+/// audio, which the latter reads (the residual after the first pass):
+/// checked on the crowded slot.
 #[test]
 fn passes_by_hand_on_threads_match_decode_passes() {
     use cat_ft8::decode::{
         subtract, CandidateResult, CandidateScratch, Decode, DecodeList, MultiSymbolConfig,
-        OsdConfig, SUBTRACT_SCRATCH_BYTES,
+        Order2Config, OsdConfig, SUBTRACT_SCRATCH_BYTES,
     };
     let (crowd, _) = crowded_slot(30, 22);
     let standard = standard_slot(20, 63, -22.0, 8.0);
@@ -763,9 +764,11 @@ fn passes_by_hand_on_threads_match_decode_passes() {
         HOST_DECODES,
     );
     let multi_symbol = (
-        "HOST, multi-symbol attempt",
+        "HOST, order 2 and the multi-symbol attempt",
         Band::DEFAULT,
-        DecodeConfig::HOST.with_multi_symbol(Some(MultiSymbolConfig::new(0, 28))),
+        DecodeConfig::HOST
+            .with_multi_symbol(Some(MultiSymbolConfig::new(0, 28)))
+            .with_order2(Some(Order2Config::new(32, 28))),
         HOST_DECODES,
     );
     let cases = multi_pass_setups()
