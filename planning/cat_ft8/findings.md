@@ -19154,3 +19154,137 @@ commit.
   the decoder's own FFT cells would need a second, single-thread entry
   point and the scratch's types laid over `f32` cells, which needs
   `unsafe` or a rewrite of the scratch as cell views.
+
+## A second soft-bit metric on failure and OSD-1 in two tiers, the sensitivity programme's first round (N1, results change, 2026-11-10)
+
+Base B: 363e7af (387f343's library with the bench's level sets). C:
+84b03d9 (5b56a20, the sync score and a byte of flags in one word;
+de53cbe, the mechanism, off by default; 84b03d9, the presets), with
+5134be0 adding tests and docs only. The change, its development data and
+its criteria are in task_plan.md ("Sensitivity programme and its first
+round, N1"): a second attempt with soft bits from the tones' linear
+amplitude on each pass's 10 best candidates that the first attempt fails
+on; OSD-1 on those soft bits in two tiers, at most 21 bits for any
+message and 22 to 31 bits for a plain standard message; a tier-2 decode
+listed but subtracted only once a later decode confirms it. `HOST`:
+`retry` 10, `OsdConfig::new(10, 21).with_tier2(31)`; `SMALL`: `retry`
+10. Every criterion passed on data generated after the freeze, run once
+with the binaries the freeze record pins; merged by fast-forward to
+79ba424. ADR 0024 amended.
+
+### Results
+
+False decodes: none new in any set, pass or configuration with signals
+(the bench block's ten sets, both spread sets, the 2 000 weak spread
+slots at −26 and −24 dB, the corpus seed-101 sets, the 800 WAV slots,
+every gained WAV decode in the reference decoder's output). Losses:
+none in any set or configuration. Empty slots, 6.9 M fresh (30
+segments, 69 000 000 OSD-1 runs), host: 15 false decodes, all tier 2
+(27–31 bits: 1, 1, 4, 2, 7 at 27, 28, 29, 30, 31), none at or below 26;
+n_c = 13.640 OSD-1 runs per `crowded` slot, so 2.97 × 10⁻⁶ per slot,
+95% bound 4.57 × 10⁻⁶ against the budget of 1 × 10⁻⁵ (the development
+count was 16 at 31 bits, bound 4.88 × 10⁻⁶). Without the type 1 filter
+417 codewords would have been accepted at 31 bits. Small: belief
+propagation CRC failures per empty slot, both attempts counted, 0.00774
+→ 0.00875 (×1.13; bound ×2).
+
+Spread set (`spread-a1`, `ft8sim` Watterson channel, delay 1 ms, one
+signal a slot, 100 slots a point), decoded of 100, B / C, and the
+reference decoder at depth 3 (J):
+
+| Spread, SNR | host B / C | small B / C | J | K host |
+|---|---|---|---|---|
+| 0.5 Hz, −18 dB | 10 / 26 | 10 / 13 | 84 | 0.216 |
+| 0.5 Hz, −16 dB | 61 / 85 | 54 / 68 | 100 | 0.615 |
+| 0.5 Hz, −14 dB | 91 / 99 | 91 / 97 | 100 | 0.889 |
+| 1 Hz, −18 dB | 8 / 24 | 7 / 11 | 72 | 0.250 |
+| 1 Hz, −16 dB | 51 / 80 | 48 / 61 | 97 | 0.630 |
+| 1 Hz, −14 dB | 90 / 100 | 86 / 96 | 100 | 1.000 |
+| 2 Hz, −18 dB | 4 / 17 | 2 / 5 | 57 | 0.245 |
+| 2 Hz, −16 dB | 36 / 68 | 33 / 43 | 98 | 0.516 |
+| 2 Hz, −14 dB | 85 / 98 | 82 / 92 | 100 | 0.867 |
+| main grid (900) | 436 / 597 (+161 −0) | 413 / 486 (+73 −0) | 808 | 0.433 |
+| 0.2 and 3 Hz at −16 dB (200) | 90 / 134 (+44 −0) | 83 / 101 (+18 −0) | 184 | 0.468 |
+
+Host with one pass decodes the same as host on these one-signal slots.
+K = (C − B) / (J − B); small K 0.185 on the main grid.
+
+Bench block, gained (none lost):
+
+| Set (slots) | host | host, one pass | small |
+|---|---|---|---|
+| crowded (600) | +38 | +5 | +2 |
+| wide (800) | +266 | +10 | +3 |
+| fading (600) | +322 | +46 | +18 |
+| masked (1 500) | +66 | +34 | +10 |
+| edges (1 300) | +40 | +40 | +22 |
+| sweep (15 000) | +654 | +654 | +253 |
+| quiet2, quiet4, loud (600 each) | +41, +44, +37 | +5, +5, +6 | +2, +1, +1 |
+| raw (600) | 0 (nothing decoded) | 0 | 0 |
+
+Pooled crowded+wide+fading, host: 626 new decodes in 2 000 slots, 0.313
+a slot (development 0.2955), 0.0975 at or below −17 dB (0.0905). Every
+2 dB bin of crowded+wide+fading+masked gains (most at −20…−18 dB: 785 →
+980) and none loses. Sweep 50% point: host −19.197 → −19.523 dB (shift
+−0.326, 95% interval −0.379 to −0.266), one pass the same, small
+−19.127 → −19.233 (−0.106, −0.135 to −0.084). Corpus seed 101: sweep
+host −19.167 → −19.476 dB, small −19.048 → −19.333; crowded, dt and freq
+lost 0. `paired_bench compare --partial --gain` passes on every set but
+host `sweep`, which fails its paired CRC-failure test only (274 → 310
+slots, 36 up, 0 down, limit 12.0): the second attempt's added trials,
+reported and not judged, as the plan fixed.
+
+800 WAV slots: host +54, one pass +21, small +3, all in the reference
+decoder's output, none lost; `--raw` as plain. Off-air (the development
+recording, reported): of the reference's 109, host 72 → 86, one pass
+70 → 81, small 67 → 73.
+
+Cost, Cortex-A76, aligned builds, rounds B C then C B (14 runs, all
+valid):
+
+| Row | B | C | Change |
+|---|---|---|---|
+| host, 200 crowded 40-signal slots | 74.40 ms | 75.40 ms | +1.34% |
+| host, 300 sparse WAV slots | 24.074 ms | 25.915 ms | +7.65% |
+| host one pass, crowded | 16.50 ms | 16.50 ms | +0.00% |
+| small, crowded | 10.10 ms | 10.10 ms | +0.00% |
+| small, sparse | 11.957 ms | 12.558 ms | +5.03% |
+| per new decode, pooled crowded+wide+fading | pass 3: 15.703 ms | 6.587 ms | – |
+
+x86-64 user instructions on the 800 WAV slots: host +3.08% (sparse
++6.57%, the rest +2.32%), one pass +2.52%, small +1.62%. Cortex-M33,
+emulated, seven slots: instructions per slot ×1.0036 (worst ×1.0594,
+s0000), the first attempt's soft bits ×0.972 a call; flash small
+101 118 → 102 562 B (+1 444), host 113 982 → 115 498 B (+1 516); static
+RAM equal (200 772, 228 876 B); largest frames unchanged, `osd_decode`
++8 B, one new 232 B frame (`soft_bits_by_metric`); deepest measured
+stack 5 504 → 5 600 B; no FMA, no `f64` helper. Memory: `peak_bytes`
+equal on every line (host 942 240, one pass 222 240, small 202 328);
+largest per-slot median resident size C − B: x86-64 +4, +8, +8 KB,
+Cortex-A76 +0 KB in every configuration.
+
+### Identity
+
+- Cortex-A76 records equal x86-64's, timings removed (22 200 bench slots
+  in each configuration; the 800 WAV slots in four modes, byte-equal;
+  the timing runs' records too). The Cortex-M33's emulated decodes of
+  the seven WAV slots equal x86-64's small configuration.
+- The first attempt is untouched: every candidate B's pass 1 decodes, C's
+  pass 1 decodes the same (host 72 168 of 72 168, one pass the same,
+  small 71 605 of 71 605).
+- 5134be0's release binaries' loaded sections equal 84b03d9's byte for
+  byte and its Cortex-M33 images are identical, so the results are
+  5134be0's too.
+- C's development records and outputs equal the development
+  prototype's but for 21 records the freeze record explains (the
+  prototype inferred tier 2 from the hard errors; C flags it).
+
+### Not measured
+
+- Timing on a Cortex-M33: the counts are emulated instructions.
+- x86-64 timing: instructions only.
+- Fresh off-air audio: no new recording was in this round's data; the
+  off-air figures are the development recording's.
+- The spread sets' weak end: at −18 dB the host still decodes only
+  about a third of the reference's count (30–33%, K 0.22–0.25); that gap
+  is N2's.
