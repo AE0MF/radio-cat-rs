@@ -535,6 +535,24 @@ static LAST_ROWS: [LastRow; LAST_L] = {
     table
 };
 
+/// W_N^t = `TWIDDLE_TURN[t]`, t < N, read from the one-turn table this
+/// build already links ([`TWIDDLES`] where the transform takes vectors,
+/// [`LAST_ROWS`] with one lane), so a reader outside the transform links
+/// no table of its own.
+pub(crate) fn twiddle(t: usize) -> [f32; 2] {
+    twiddle_in(ONE_LANE, t)
+}
+
+/// [`twiddle`] from the table of the form `one_lane` names.
+#[inline(always)]
+fn twiddle_in(one_lane: bool, t: usize) -> [f32; 2] {
+    if one_lane {
+        LAST_ROWS[t % LAST_L][t / LAST_L]
+    } else {
+        TWIDDLES[t]
+    }
+}
+
 /// The last stage (radix 5, `l` = 384, one block) where vectors are taken:
 /// one butterfly per k in a plain loop, each with its own operations in
 /// [`stage`]'s order ([`radix_sums`] with one lane). The twiddle of (m, q)

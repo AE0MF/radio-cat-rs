@@ -268,7 +268,7 @@ impl FrontEnd {
 /// becomes 0.0 (`sanitised`); a finite one beyond ±[`INPUT_LIMIT`] becomes
 /// the limit (`clamped`).
 #[inline]
-fn classify(x: f32, sanitised: &mut usize, clamped: &mut usize) -> f32 {
+pub(crate) fn classify(x: f32, sanitised: &mut usize, clamped: &mut usize) -> f32 {
     if !x.is_finite() {
         *sanitised += 1;
         0.0

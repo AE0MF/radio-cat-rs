@@ -305,6 +305,9 @@ mod tests {
         "LEVEL_AMPLITUDE",
         "LEVEL_STEPS",
         "OSD_ROWS",
+        "TONE_TWIDDLES",
+        "DROOP",
+        "TONES",
     ];
     const NOT_COUNTED: &[&str] = &[
         "GENERATOR", // compile-time input to GENERATOR_ROWS only
@@ -405,7 +408,10 @@ mod tests {
             + size_of_val(&crate::decode::tables::LEVEL_POWER)
             + size_of_val(&crate::decode::tables::LEVEL_AMPLITUDE)
             + size_of_val(&crate::decode::tables::LEVEL_STEPS)
-            + size_of_val(&crate::decode::osd::OSD_ROWS);
+            + size_of_val(&crate::decode::osd::OSD_ROWS)
+            + size_of_val(&crate::decode::multi_symbol::TONE_TWIDDLES)
+            + size_of_val(&crate::decode::multi_symbol::DROOP)
+            + size_of_val(&crate::decode::multi_symbol::TONES);
         assert_eq!(crate::decode::TABLE_BYTES, parts);
     }
 }

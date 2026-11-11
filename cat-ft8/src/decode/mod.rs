@@ -39,6 +39,9 @@ pub mod decoder;
 pub(crate) mod fft;
 pub mod frontend;
 pub(crate) mod math;
+// Not used outside its tests until the decoder's multi-symbol attempt.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod multi_symbol;
 #[cfg(feature = "profile")]
 #[doc(hidden)]
 pub mod osd;
@@ -84,7 +87,10 @@ pub use sync::{Candidate, SyncReport};
 /// and each edge's variable, the level-to-power table; and on every target
 /// the generator's rows for ordered-statistics decoding, 2 184 bytes, the
 /// power-to-level steps, 1 024 bytes, and the level-to-amplitude table of
-/// the second soft-bit metric, 1 024 bytes), in flash.
+/// the second soft-bit metric, 1 024 bytes; and the multi-symbol
+/// detection's tone twiddles, droop and frame tone masks, 2 159 bytes,
+/// linked only where the candidate decode takes the slot's audio, so not
+/// in an image that decodes with `Decoder::decode` alone), in flash.
 pub const TABLE_BYTES: usize = fft::TABLE_BYTES
     + core::mem::size_of::<[u8; 83]>()
     + core::mem::size_of::<[[u16; 3]; 174]>()
@@ -92,4 +98,7 @@ pub const TABLE_BYTES: usize = fft::TABLE_BYTES
     + core::mem::size_of::<[f32; 256]>()
     + core::mem::size_of::<[f32; 256]>()
     + core::mem::size_of::<[u32; 256]>()
-    + osd::ROWS_BYTES;
+    + osd::ROWS_BYTES
+    + core::mem::size_of::<[[[f32; 8]; 2]; 32]>()
+    + core::mem::size_of::<[f32; 8]>()
+    + core::mem::size_of::<[u8; 79]>();

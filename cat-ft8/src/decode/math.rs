@@ -146,8 +146,9 @@ pub(crate) fn round_small(y: f32) -> (i32, f32) {
 /// [−2²², 2²²]): the rounded r, one less if that rounded up. Every
 /// operation is exact but the rounding to r, so the result equals
 /// truncating and correcting (`y as i32`, minus one if that is above y).
-/// Callers: `exp2_neg` (clamped to [−126, 0]) and the waveform's phase
-/// increment (in [−2¹⁵, 2¹⁵]).
+/// Callers: `exp2_neg` (clamped to [−126, 0]), the waveform's phase
+/// increment (in [−2¹⁵, 2¹⁵]) and the multi-symbol detection's start
+/// sample (within a few slots of 0).
 #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
 #[inline(always)]
 pub(crate) fn floor_small(y: f32) -> i32 {

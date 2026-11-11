@@ -405,6 +405,20 @@ fn a_full_scale_sine_centred_in_a_bin_reads_one() {
 }
 
 #[test]
+fn twiddle_reads_one_turn_from_either_form() {
+    for one_lane in [false, true] {
+        for (t, want) in TWIDDLE_TURN.iter().enumerate() {
+            let got = twiddle_in(one_lane, t).map(f32::to_bits);
+            assert_eq!(got, want.map(f32::to_bits), "{one_lane} {t}");
+        }
+    }
+    assert_eq!(
+        twiddle(7).map(f32::to_bits),
+        TWIDDLE_TURN[7].map(f32::to_bits)
+    );
+}
+
+#[test]
 fn table_bytes_matches_the_statics() {
     assert_eq!(TABLE_BYTES, table_bytes_of_statics());
     // Both forms, whichever this build takes.
