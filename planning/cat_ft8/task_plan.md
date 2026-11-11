@@ -28,7 +28,7 @@ not started. Sensitivity programme (2026-11-09): N1 accepted 2026-11-10
 (79ba424); findings.md "N1", ADR 0024 amended 2026-11-10. `spread-a1`
 is now a standing spread set: every later round that changes results
 runs it (host and small) under the rule in N1's "On PASS". Next round:
-N2 (planned when reached), then N3 and N4.
+N2, planned 2026-11-11 (section "N2"; not started), then N3 and N4.
 
 ## Hard constraints
 
@@ -3278,7 +3278,9 @@ not evidence.
   the reference's −21.2) and about 3 dB at −18 dB spread. Budget (A76,
   host three passes): +15 ms on a crowded 40-signal slot, +10 ms on a
   sparse slot, and ms per new decode below pass 3's; small +10% M33
-  instructions.
+  instructions. Planned 2026-11-11: section "N2" below (three-symbol
+  blocks only, as a third attempt; OSD-2 over the 32 least reliable
+  basis rows; more rounds dropped).
 - **N3, a-priori decoding**, from the published message format only:
   hypotheses CQ in the first call field; the own call; own and other
   call (QSO state); the whole of the QSO's next expected messages; call
@@ -3322,6 +3324,287 @@ directory outside the off-air folder the corpus tools walk, its WAV
 hashes made read-only at once, the reference decoder run once at depth
 2 and 3 with its outputs hashed and committed; no build of this decoder
 reads it before its round's run.
+
+## N2: multi-symbol detection and OSD-2 for spread and weak signals (planned 2026-11-11)
+
+The second round of the sensitivity programme. It changes results;
+nothing in it has been run on acceptance data. Every number below is on
+development data and says so; base 70420ea (N1 merged), called B.
+
+### Why
+
+After N1 the host decodes 86 of the reference's 109 on the off-air
+recording, 240 of the reference's 316 on the development spread set,
+and 86 of 119 on the corpus Watterson set (all development data). The
+gap left is at the weak end: at −18 dB spread the host decodes about a
+third of the reference's count, and on clean signals the sweep's 50%
+point (about −19.5 dB) is still about 1.7 dB short of the reference's
+(−21.2 dB).
+N1's findings name that gap as N2's ("Not measured", the spread sets'
+weak end). The soft bits from one symbol at a time throw away the
+phase continuity across neighbouring symbols that a coherent detector
+over several symbols uses (QEX §6), and OSD-1 stops at one flipped
+basis bit. N2 adds both, where N1's two attempts have already failed,
+for the host presets only.
+
+### What development data showed before the change was fixed
+
+x86-64 unless said, development data only: the bench blocks `main`,
+`cap1`, `cap2`, the empty blocks `qv0000`–`qv2999` (6.9 M slots), the
+corpus's seed-1 sets, the off-air recording, the corpus Watterson set,
+the 800 WAV slots, and the 360-slot development spread set. N1's
+acceptance data (`snsa1`, `snsa1e0001`–`snsa1e3000`, corpus seed 101,
+`spread-a1`, `spread-a1x`, `spreadlow-a1`) has been seen and is
+development data now. Base 70420ea.
+
+- **Multi-symbol detection over three-symbol blocks** (below, item 1)
+  recovers spread and weak signals both attempts of N1 miss: the
+  development spread set 240 → 272 of the reference's 316, most at
+  −18 dB (1 Hz: 3 → 14 of 40).
+- **More belief propagation rounds (30 → 50)** on the second attempt:
+  no gain on the development spread set, the off-air recording or the
+  Watterson set. Dropped.
+- **A 1+3-symbol variant** (single-symbol soft bits combined with the
+  three-symbol ones) cost 16.67 ms per new decode on the A76, above B's
+  pass 3 (15.53 ms per new decode). Dropped.
+- **The tier-2 limit for the new decodes was chosen after seeing
+  development data.** At 30 or 31 (N1's limit) the new attempt produced 2
+  false decodes on signal data; at 28 it produces none. On the empty
+  blocks, by N1's counting rule (below), the total bound is 6.75 × 10⁻⁶
+  per slot at 28, 8.14 × 10⁻⁶ at 29 and 1.11 × 10⁻⁵ at 30. 28 is not
+  the result of a rule fixed before counting, and the empty-block bound
+  at 28 is development evidence only.
+- **The sync threshold 3000 was chosen after seeing development data.**
+  It keeps 100% of the gain on every development set; it limits the new
+  attempt to candidates with some sync evidence. Like the limit above,
+  the acceptance data is the first fresh test of it.
+- **The small preset is unchanged by design.** On the Cortex-M33 there
+  is no slot audio at the candidate stage, so the new attempt cannot
+  run; the N2 path is compiled out of the small configuration and the
+  Cortex-M images.
+
+### The change (fixed)
+
+For the host presets only (host three passes and host one pass: the
+presets that give the slot's audio to the candidate stage). Everything
+N1 does is unchanged up to the point where N1 gives up on a candidate.
+
+1. **Multi-symbol attempt on failure.** When N1's amplitude second
+   attempt fails on a candidate of rank below **R = 10** in its pass
+   whose sync score is at least **3000**:
+   - Per candidate, the slot audio is mixed down so that the signal sits
+     at tone 3.5 (between the fourth and fifth tones), filtered by a
+     119-tap triangle filter, and decimated by 60, giving 32 points per
+     symbol. The frequency offset left after the candidate's refine is
+     corrected from its Costas arrays.
+   - Per symbol, 32-point sums per tone, with each tone's sinc² droop
+     corrected; over each block of three symbols, coherent sums over
+     every tone triple, the power of each sum as the metric, and soft
+     bits by max-log over the block's hypotheses.
+   - Only `f32` `×` and `+` and existing tables: no FMA, no `f64`, no
+     square root (ADR 0024, rule 3).
+   - One belief propagation attempt at 30 rounds on those soft bits;
+     then OSD-1 on them, tier 1 at dH ≤ 21, tier 2 at 22 ≤ dH ≤ **28**
+     (plain standard messages only, N1's filter).
+2. **OSD-2 on the amplitude attempt.** Where N1's amplitude attempt runs
+   OSD-1, an order-2 search over the **32** least reliable basis rows
+   runs first (the 496 pairs of those rows), with tier 1 at dH ≤ 21 and
+   tier 2 at 22 ≤ dH ≤ 28 (plain standard only); if it accepts nothing,
+   OSD-1 runs exactly as in N1 (tier 2 at T = 31). The first attempt's
+   OSD-1 is unchanged.
+3. **N1's subtraction rule covers every tier-2 decode,** whichever
+   attempt or order found it: listed, not subtracted until a later
+   decode of the same payload that does not rely on tier 2 confirms it.
+4. New options, off by default; with them off every output is
+   byte-identical to B's. The host presets turn them on in one commit
+   of their own. `SMALL` and the Cortex-M builds do not contain the
+   code.
+
+### Development results of the fixed change (x86-64)
+
+The development prototype (not published) implements the fixed change;
+its decodes are what C must reproduce at the freeze. Called D below.
+
+| Data | B | D | Reference (depth 3) |
+|---|---|---|---|
+| off-air recording (of the reference's 109), host / one pass / small | 86 / 81 / 73 | 90 / 87 / 73 | 109 |
+| development spread set (360), host | 240 | 272 (K = 32/76 = 0.421) | 316 |
+| corpus Watterson set (180), host | 86 | 92 | 119 |
+| corpus seed 1, host: crowded, sweep | – | +58/0, +32/0 | – |
+
+Development spread set by point, host B → D (of 40; the reference as in
+N1): 0.5 Hz: −18 dB 16 → 22, −16 dB 30 → 34, −14 dB 40 → 40; 1 Hz:
+3 → 14, 35 → 38, 40 → 40; 2 Hz: 6 → 11, 32 → 34, 38 → 39.
+
+Bench, D against B, host three passes (gained/lost on `main`, `cap1`,
+`cap2`):
+
+| Set | main | cap1 | cap2 |
+|---|---|---|---|
+| crowded+wide+fading | +1174/−1 | +1170/−2 | +1134/−1 |
+| masked | +137/−1 | +148/0 | +129/0 |
+| edges | +13/0 | +26/0 | +29/0 |
+| sweep | +1270/0 | +1240/0 | +1279/0 |
+| quiet2+quiet4 | +271/0 | +314/0 | +259/0 |
+| loud | +138/0 | +150/−1 | +137/0 |
+
+Pooled crowded+wide+fading, the worst block: 0.567 new decodes a slot,
+0.2230 at or below −17 dB. `raw` decodes nothing in either. Every lost
+decode comes from a changed residual in a later pass, none from pass 1.
+Host one pass, crowded+wide+fading: +138, +159, +147, none lost. Small:
+identical to B on every set. Sweep 50% point, host: −19.492 → −20.174,
+−19.508 → −20.141, −19.516 → −20.167 dB; corpus seed-1 sweep −19.571 →
+−20.385 dB. L3 (per bin) passes. First attempt: of about 73 100 pass-1
+entries per block, 1, 4 and 3 differ, each only in the fields (frequency,
+time, counts) taken from a later confirming decode of the same payload
+under item 3; none is lost. `paired_bench compare --partial --gain`
+passes on every set but `main` `masked` and `cap2` `sweep`, which fail
+only its paired CRC-failure test (the added trials, as in N1).
+
+800 WAV slots: host +130, one pass +24, none lost, every gained decode
+among the messages the generator transmitted. (These slots are a
+synthetic set its generator renders again byte for byte, so the
+transmitted messages are known; the reference decoder misses 11 of
+them, one of those printed only with its a-priori marker. That is why
+F1 below judges the WAV slots against the transmitted messages, not the
+reference's output as in N1.)
+
+Empty blocks `qv0000`–`qv2999`, N1's counting rule: M = 68 999 999
+OSD runs, n = 13.7956 per `crowded` slot, F = 24 accepted codewords
+(N1 alone 16, 4.86 × 10⁻⁶ per slot), so the total bound U95(F) × n / M
+is **6.75 × 10⁻⁶** per slot; N2's 8 events alone 2.89 × 10⁻⁶.
+
+Cortex-A76 (aligned builds, rounds B D then D B, all valid): host
+crowded +3.45 ms (+4.6%), host sparse +2.79 ms (+10.8%), host one pass
+and small +0; pooled crowded+wide+fading 8.41 ms per new decode against
+B's pass 3, 15.53 ms. On the sparse slots, by stage: soft bits +1.52 ms,
+belief propagation +0.72 ms, OSD +0.58 ms. A76 records equal x86-64's.
+Cortex-M33 (emulated, the seven slots): small flash +88 B, the
+`decode_a_slot` frame +8 B, instructions per slot ×1.0024, deepest
+measured stack 5 544 B (B 5 600). `peak_bytes` equal on every line;
+maximum resident size at most +44 KB on x86-64, +0 on the A76.
+
+### Implementation
+
+A clean branch from `feat/cat-ft8`; the prototype's history is not
+merged. One thing per commit, CI passing on each: the option plumbing
+(off, outputs byte-identical), the decimated signal and its tests, the
+three-symbol soft bits and their tests, the new attempt, OSD-2, then
+one commit that turns the options on in the host presets. Then reviews
+of the whole change, a fix round for what they find, and the freeze.
+
+### Freeze point
+
+As N1's: one commit that holds C and its tests; shows C's records and
+outputs on the development data above equal to the prototype's
+(differences explained as N1's freeze record did); records C's SHA, the
+SHA-256 of B's and C's `paired_bench` and `cat-ft8-decode` (x86-64 and
+AArch64 aligned builds) and of the Cortex-M33 images, the scripts out of
+tree pinned by SHA-256, the development bounds (below, re-derived from
+C's own records if they differ from D's), n re-measured on C's
+development `crowded` records with the empty-block bound recomputed, and
+the A76 development timing on `main` under C1's rules. If the
+recomputed bound exceeds 1 × 10⁻⁵ or C1 fails on `main`, the round
+stops with no acceptance data made and the next step is the
+maintainer's. The freeze re-checks every acceptance name unused, on
+this host and on the A76 host.
+
+**Off-air first.** The freeze cannot happen until both new off-air
+sessions (below) exist: recorded by the maintainer, hashed, run through
+the reference decoder once at depth 2 and 3, and those hashes
+committed.
+
+After the freeze, a second commit records the generated acceptance
+audio's hashes and the reference decoder's outputs on it. No output of
+C on acceptance data exists before both.
+
+Development bounds (from D; fixed now): L_dev host 2, one pass 0, small
+0; Q_dev 0. G_dev (the worst block's pooled new decodes a slot, host
+three passes) 0.567, at or below −17 dB 0.2230. S_dev (development
+spread set, host) 32/360; K_dev 0.421. Small: none (unchanged by
+design).
+
+### Acceptance data (reserved 2026-11-11)
+
+Fresh, generated after the freeze, never seen by this decoder before
+C's run. N1 reserved `snsa2` and seed 102 as spares, used only under a
+new plan; this is that plan, and no spare is reserved for N2 (a voided
+set needs a new plan).
+
+- Bench gain block **`snsa2`**: the same sets and slot counts as
+  `snsa1`.
+- Empty blocks **`snsa2e0001`–`snsa2e3000`** (6.9 M slots).
+- Corpus seed **102**: `sweep`, `dt`, `freq` and `crowded`, as seed 101
+  was.
+- **`spread-a2`**: the grid of `spread-a1` (fdop 0.5/1/2 Hz × −18/−16/
+  −14 dB × 100, 900), seed `spread-a2`; **`spread-a2x`**, fdop 0.2 and
+  3 Hz at −16 dB × 100 (reported); **`spreadlow-a2`**, fdop 1 and 2 Hz ×
+  −26 and −24 dB × 500 (2 000; for false decodes). Made, hashed and run
+  through the reference decoder exactly as N1's spread sets were.
+- **Two off-air sessions** of 20 minutes each, recorded by the
+  maintainer on different days before the freeze (at least 160 slots
+  and 600 reference decodes together), each in a new directory outside
+  the off-air folder the corpus tools walk, hashed at once, the
+  reference decoder run once at depth 2 and 3 with its outputs hashed
+  and committed; no build of this decoder reads them before C's run.
+- The 800 WAV slots with the generator's transmitted messages.
+- The corpus's seed-2 sets are not used. `spread-a1`, `spread-a1x`,
+  `spreadlow-a1` and the seed-101 sets are development data now: run
+  and reported (host and small), not judged.
+
+Configurations `host`, `host,passes=1`, `small`; B and C. Recorded as
+in N1, plus the new attempt's and OSD-2's runs and decodes per slot.
+
+### Criteria (C against B; applied mechanically)
+
+| ID | Criterion | Pass if |
+|---|---|---|
+| F1 | No new false decodes on signal data | 0 in every set, pass and configuration; judged against the generator's transmitted messages where the set has them (every synthetic set, `spreadlow-a2` and the 800 WAV slots) and against the reference's depth-2 and depth-3 output otherwise |
+| F2 | Empty slots | host: total U95(F) × n_c / C_a ≤ 1 × 10⁻⁵ on `snsa2e0001–3000`, F every false decode C makes there (N1's and N2's stages together), C_a the OSD runs counted there, n_c the OSD runs per slot of C on `snsa2` `crowded`, measured again |
+| O1 | Off-air | each of host and host one pass, pooled over the two new sessions, against the reference's depth-3 list: lost − gained ≤ 0; no new decode outside the reference's depth-2 and depth-3 output |
+| G1 | Spread gain | `spread-a2` main grid, host: gained − lost ≥ ⌈0.5 × 32/360 × 900⌉ = 40; at each fdop gained ≥ lost |
+| G2 | Against the reference | K on the `spread-a2` main grid ≥ 0.211 (0.5 × K_dev) |
+| G3 | Bench gain | pooled `snsa2` crowded+wide+fading new decodes per slot (host, three passes) ≥ 0.2835, and at or below −17 dB ≥ 0.1115 (0.5 × development) |
+| S1 | Small | `small` outputs byte-identical to B's on every set; Cortex-M33 small image: flash ≤ B's + 128 B, no frame above B's + 64 B, emulated instructions per slot on the pinned inputs ≤ 1.01 × B's, static RAM ≤ B's, no FMA, no `f64` helper, `check.sh --stack` passes |
+| L1 | Losses | per configuration, lost on crowded+wide+fading ≤ 3; `masked`, `edges` ≤ 2 each |
+| L2 | Clean sets | as N1: `sweep` and corpus sweep 50% points not worse by more than 0.05 dB; corpus crowded, dt, freq lost ≤ 2 each |
+| L3 | Per bin | as N1: each 2 dB bin over crowded+wide+fading+masked, and each fdop of `spread-a2`: b − c ≤ 3·√(b + c) |
+| L4 | Level sets | quiet2+quiet4 lost ≤ 3 and lost − gained ≤ 2; `loud`, `raw`: F1 and no panic, the rest reported |
+| T1 | Bench tool | as N1: `paired_bench compare B C --partial --gain` PASS on every bench set except `loud` and `raw`, its paired CRC-failure test reported, not judged |
+| W1 | 800 WAV slots | no slot loses a decode B has (each configuration, plain); every gained decode among the generator's transmitted messages (F1) |
+| C1 | A76 CPU | as N1 (`slotcost`, aligned builds, rounds B C then C B, the mean of both; rows as N1's freeze record defined them): host three passes ≤ +7.0% crowded and ≤ +16.0% sparse; host one pass ≤ +2.0% crowded; small ≤ +1.0% crowded and sparse; (C − B ms per slot) ÷ (new decodes per slot) on the pooled gain slots ≤ B's pass-3 ms per new decode |
+| M1 | Memory | `peak_bytes` equal to B's in every profile line; maximum resident size ≤ B's + 64 KB (N1's definition) |
+| X1 | Determinism | as N1 |
+| X2 | First attempt untouched | as N1, except that a pass-1 entry may differ when its payload is the same and its other fields come from a later confirming decode of that payload (item 3) |
+
+N1's G4 and C2 are replaced by S1. PASS if every row passes; otherwise
+FAIL. Nothing is reinterpreted and no bound is re-tuned after the data.
+Void runs and retries as in N1.
+
+**On PASS:** the maintainer sees the decode change (per set, per SNR
+bin, per spread point, off-air, against the reference, with CPU and
+memory) before anything merges. Then a fast-forward merge; the docs;
+an ADR 0024 amendment (dated): the multi-symbol attempt and its rules,
+OSD-2 and its limits, the tier-2 limit 28 and the sync threshold and how
+they were chosen, the false-decode budget and the measured rate, and the
+acceptance numbers. **On FAIL:** nothing merges; the branch is kept;
+the failed rows are recorded as measured; the next step is the
+maintainer's. **Incomplete:** as N1.
+
+### Interactions
+
+Each later round re-derives its development bounds on the merged head,
+as in N1. N3's a-priori hypotheses run on failed candidates; after N2
+that is after the multi-symbol attempt. The early belief propagation
+stop must also hold on the new attempt's 30 rounds. N2's cost sits
+mostly on sparse slots, where nearly all ten best candidates are noise
+and fail every attempt.
+
+### After N2
+
+N3 and N4 as in "After N1". Off-air on development data after N2: 90
+of 109 (estimate for N2 was 90–93); development spread set 272 of 316
+(86%; estimate 85–90%).
 
 ## Later (not in this round)
 
