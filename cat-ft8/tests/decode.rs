@@ -734,8 +734,8 @@ fn multi_pass_golden_hashes() {
     assert_eq!(got_hashes, MULTI_GOLDEN.to_vec(), "{got_hashes:#018x?}");
 }
 
-/// The split API driving the passes by hand — candidates decoded on
-/// several threads in any order, merged in order (with their first
+/// The split API driving the passes by hand — candidates decoded with
+/// the pass's audio on several threads in any order, merged in order (with their first
 /// attempts' CRC failures), each pass's subtractions
 /// (`DecodeList::to_subtract`) made in that order on one thread — gives
 /// exactly what `decode_passes` gives: decodes, the slot's report (search
@@ -744,12 +744,13 @@ fn multi_pass_golden_hashes() {
 /// slot has a pass-1 decode of OSD-1's second tier, not subtracted before
 /// pass 2, which confirms it, so it is subtracted before pass 3, after
 /// pass 2's own decodes: checked pass by pass with and without the
-/// missing start.
+/// missing start. The multi-symbol attempt reads the pass's audio (the
+/// residual after the first pass): checked on the crowded slot.
 #[test]
 fn passes_by_hand_on_threads_match_decode_passes() {
     use cat_ft8::decode::{
-        subtract, CandidateResult, CandidateScratch, Decode, DecodeList, OsdConfig,
-        SUBTRACT_SCRATCH_BYTES,
+        subtract, CandidateResult, CandidateScratch, Decode, DecodeList, MultiSymbolConfig,
+        OsdConfig, SUBTRACT_SCRATCH_BYTES,
     };
     let (crowd, _) = crowded_slot(30, 22);
     let standard = standard_slot(20, 63, -22.0, 8.0);
@@ -761,8 +762,15 @@ fn passes_by_hand_on_threads_match_decode_passes() {
             .with_osd(Some(OsdConfig::new(10, 21).with_tier2(31))),
         HOST_DECODES,
     );
+    let multi_symbol = (
+        "HOST, multi-symbol attempt",
+        Band::DEFAULT,
+        DecodeConfig::HOST.with_multi_symbol(Some(MultiSymbolConfig::new(0, 28))),
+        HOST_DECODES,
+    );
     let cases = multi_pass_setups()
         .into_iter()
+        .chain([multi_symbol])
         .map(|setup| (&crowd, setup))
         .chain([(&standard, tier2)]);
     for (input, (name, band, config, capacity)) in cases {
@@ -813,6 +821,7 @@ fn passes_by_hand_on_threads_match_decode_passes() {
                     search[2] += sync.dropped;
                     let kept = sync.kept;
                     let d = &dec;
+                    let pass_audio = &audio;
                     let mut results: Vec<(usize, CandidateResult, usize)> =
                         std::thread::scope(|s| {
                             let hs: Vec<_> = (0..threads)
@@ -823,8 +832,15 @@ fn passes_by_hand_on_threads_match_decode_passes() {
                                             .step_by(threads)
                                             .rev()
                                             .map(|i| {
-                                                let r =
-                                                    d.decode_candidate(i, &mut scratch).unwrap();
+                                                let r = d
+                                                    .decode_candidate_with_audio(
+                                                        i,
+                                                        &mut scratch,
+                                                        pass_audio,
+                                                        skip,
+                                                        |_| {},
+                                                    )
+                                                    .unwrap();
                                                 (i, r, usize::from(scratch.earlier_crc_failures()))
                                             })
                                             .collect::<Vec<_>>()

@@ -57,6 +57,10 @@ pub struct DecodeRecord {
     /// An OSD-1 decode of the second tier (`Decode::tier2`): saved as
     /// `"tier2":true`, and left out otherwise.
     pub tier2: bool,
+    /// Decoded by the multi-symbol attempt (its belief propagation or the
+    /// OSD after it: its stage the candidate's last attempt's): saved as
+    /// `"msd":true`, and left out otherwise.
+    pub msd: bool,
 }
 
 /// The report counts saved per slot.
@@ -179,13 +183,16 @@ pub struct SlotResult {
     /// Per pass, for multi-pass configurations only (single-pass records
     /// are unchanged).
     pub passes: Option<Vec<PassRecord>>,
-    /// Candidates OSD-1 ran on (`"osd_runs"`, saved only when not 0, so
+    /// Candidates OSD ran on (`"osd_runs"`, saved only when not 0, so
     /// records without the option are as before). A candidate it ran on
-    /// after both attempts counts once.
+    /// after several attempts counts once.
     pub osd_runs: u64,
     /// Candidates the second attempt ran on (`"second_attempts"`, saved
     /// only when not 0).
     pub second_attempts: u64,
+    /// Candidates the multi-symbol attempt ran on (`"msd_attempts"`,
+    /// saved only when not 0).
+    pub msd_attempts: u64,
 }
 
 /// `s` as a JSON string.
@@ -247,6 +254,10 @@ impl SlotResult {
                 o.truncate(o.len() - 1);
                 o.push_str(",\"tier2\":true}");
             }
+            if d.msd {
+                o.truncate(o.len() - 1);
+                o.push_str(",\"msd\":true}");
+            }
         }
         let c = &self.counts;
         let _ = write!(
@@ -281,6 +292,9 @@ impl SlotResult {
         }
         if self.second_attempts > 0 {
             let _ = write!(o, ",\"second_attempts\":{}", self.second_attempts);
+        }
+        if self.msd_attempts > 0 {
+            let _ = write!(o, ",\"msd_attempts\":{}", self.msd_attempts);
         }
         o.push('}');
         o
@@ -335,6 +349,7 @@ impl SlotResult {
                         rounds: u(&d["rounds"])? as u8,
                         osd: d.get("osd").and_then(Value::as_bool).unwrap_or(false),
                         tier2: d.get("tier2").and_then(Value::as_bool).unwrap_or(false),
+                        msd: d.get("msd").and_then(Value::as_bool).unwrap_or(false),
                     })
                 })
                 .collect::<Option<_>>()?,
@@ -370,6 +385,7 @@ impl SlotResult {
                 .get("second_attempts")
                 .and_then(Value::as_u64)
                 .unwrap_or(0),
+            msd_attempts: v.get("msd_attempts").and_then(Value::as_u64).unwrap_or(0),
             passes: match v.get("passes") {
                 None => None,
                 Some(x) => Some(
@@ -532,10 +548,12 @@ pub struct Decoded {
     pub outcomes: Vec<Outcome>,
     /// Per pass (multi-pass configurations only).
     pub passes: Option<Vec<PassRecord>>,
-    /// Candidates OSD-1 ran on, over every pass.
+    /// Candidates OSD ran on, over every pass.
     pub osd_runs: u64,
     /// Candidates the second attempt ran on, over every pass.
     pub second_attempts: u64,
+    /// Candidates the multi-symbol attempt ran on, over every pass.
+    pub msd_attempts: u64,
 }
 
 /// Decodes `samples` after `skip` missing ones with `setup`, and classifies
@@ -573,29 +591,19 @@ pub fn decode_input(samples: &[f32], skip: usize, sent: &[Sent], setup: &Setup) 
     let mut stages = [0.0f64; Stage::ALL.len()];
     let mut bp_rounds = 0u64;
     let mut failed: Vec<(usize, BpFailure)> = Vec::new();
-    // The candidates OSD-1 ran on, and those it decoded (OSD-1 the last
-    // stage before the SNR's).
-    let mut osd_ran: BTreeSet<(u8, u16)> = BTreeSet::new();
-    let mut osd_decoded: BTreeSet<(u8, u16)> = BTreeSet::new();
-    let mut second_attempts = 0u64;
+    let mut origins = Origins::default();
+    // The slot's audio from sample 0, for the candidates as the passes
+    // decode them (the multi-symbol attempt reads it).
+    let mut audio = vec![0.0f32; skip];
+    audio.extend_from_slice(samples);
     for i in 0..kept {
         let mut last = Instant::now();
-        let (mut ran, mut by_osd, mut prev) = (false, false, None);
-        let r = dec.decode_candidate_staged(i, &mut scratch, |st| {
+        let r = dec.decode_candidate_with_audio(i, &mut scratch, &audio, skip, |st| {
             let now = Instant::now();
             stages[st.index()] += (now - last).as_secs_f64();
-            ran |= st == Stage::Osd;
-            by_osd |= st == Stage::Snr && prev == Some(Stage::Osd);
-            second_attempts += u64::from(st == Stage::SecondAttempt);
-            prev = Some(st);
+            origins.stage(1, i as u16, st);
             last = now;
         });
-        if ran {
-            osd_ran.insert((1, i as u16));
-        }
-        if by_osd {
-            osd_decoded.insert((1, i as u16));
-        }
         bp_rounds += u64::from(scratch.last_rounds());
         if let Some(r) = r {
             if let Err(f) = r {
@@ -613,14 +621,15 @@ pub fn decode_input(samples: &[f32], skip: usize, sent: &[Sent], setup: &Setup) 
     let decodes: Vec<DecodeRecord> = list
         .finish_payloads()
         .iter()
-        .map(|d| record(d, osd_decoded.contains(&(1, d.candidate))))
+        .map(|d| origins.record(d, 1))
         .collect();
     let outcomes = classify(&dec, rep.candidates_found, sent, &decodes, &failed, setup);
     Decoded {
         decodes,
         passes: None,
-        osd_runs: osd_ran.len() as u64,
-        second_attempts,
+        osd_runs: origins.osd_ran.len() as u64,
+        second_attempts: origins.second_attempts,
+        msd_attempts: origins.msd_attempts,
         counts: Counts {
             found: rep.candidates_found as u64,
             kept: rep.candidates_kept as u64,
@@ -639,19 +648,70 @@ pub fn decode_input(samples: &[f32], skip: usize, sent: &[Sent], setup: &Setup) 
     }
 }
 
-/// A decode's record; `osd` its origin.
-fn record(d: &Decode, osd: bool) -> DecodeRecord {
-    DecodeRecord {
-        payload: d.payload.bits(),
-        freq: d.freq_hz,
-        dt: d.dt,
-        snr: d.snr_db,
-        score: d.score(),
-        candidate: d.candidate,
-        hard_errors: d.hard_errors,
-        rounds: d.rounds,
-        osd,
-        tier2: d.tier2(),
+/// What each candidate's stages, in the order the decoder reports them,
+/// say of it, by (pass, candidate): the candidates OSD ran on, and of the
+/// decodes, those OSD made (OSD the last stage before the SNR's) and
+/// those of the multi-symbol attempt (its stage the last attempt's before
+/// the SNR's); and how many later attempts ran.
+#[derive(Default)]
+struct Origins {
+    osd_ran: BTreeSet<(u8, u16)>,
+    osd_decoded: BTreeSet<(u8, u16)>,
+    msd_decoded: BTreeSet<(u8, u16)>,
+    second_attempts: u64,
+    msd_attempts: u64,
+    /// The candidate's last stage, and its last attempt's stage.
+    prev: Option<Stage>,
+    attempt: Option<Stage>,
+}
+
+impl Origins {
+    /// Candidate `candidate` of pass `pass` reported `st`.
+    fn stage(&mut self, pass: u8, candidate: u16, st: Stage) {
+        let at = (pass, candidate);
+        match st {
+            Stage::Refine => self.attempt = None,
+            Stage::BeliefPropagation => self.attempt = Some(st),
+            Stage::SecondAttempt => {
+                self.attempt = Some(st);
+                self.second_attempts += 1;
+            }
+            Stage::MultiSymbol => {
+                self.attempt = Some(st);
+                self.msd_attempts += 1;
+            }
+            Stage::Osd => {
+                self.osd_ran.insert(at);
+            }
+            Stage::Snr => {
+                if self.prev == Some(Stage::Osd) {
+                    self.osd_decoded.insert(at);
+                }
+                if self.attempt == Some(Stage::MultiSymbol) {
+                    self.msd_decoded.insert(at);
+                }
+            }
+            Stage::SoftBits => {}
+        }
+        self.prev = Some(st);
+    }
+
+    /// The record of decode `d`, found in pass `pass`.
+    fn record(&self, d: &Decode, pass: u8) -> DecodeRecord {
+        let at = (pass, d.candidate);
+        DecodeRecord {
+            payload: d.payload.bits(),
+            freq: d.freq_hz,
+            dt: d.dt,
+            snr: d.snr_db,
+            score: d.score(),
+            candidate: d.candidate,
+            hard_errors: d.hard_errors,
+            rounds: d.rounds,
+            osd: self.osd_decoded.contains(&at),
+            tier2: d.tier2(),
+            msd: self.msd_decoded.contains(&at),
+        }
     }
 }
 
@@ -685,13 +745,9 @@ pub fn decode_passes_input(samples: &[f32], skip: usize, sent: &[Sent], setup: &
     audio.extend_from_slice(samples);
     let mut seconds: BTreeMap<String, f64> = BTreeMap::new();
     let mut passes: Vec<PassRecord> = Vec::new();
-    // (pass, candidate) of every candidate OSD-1 ran on, and of those it
-    // decoded (OSD-1 the last stage before the SNR's): a pass reports
-    // each candidate's stages in turn, each beginning with `Refine`.
-    let mut osd_ran: BTreeSet<(u8, u16)> = BTreeSet::new();
-    let mut osd_decoded: BTreeSet<(u8, u16)> = BTreeSet::new();
-    let mut prev: Option<Stage> = None;
-    let mut second_attempts = 0u64;
+    // A pass reports each candidate's stages in turn, each beginning with
+    // `Refine`.
+    let mut origins = Origins::default();
     let mut at: Option<u16> = None;
     let mut last = Instant::now();
     let slot = dec.decode_passes_staged(&mut audio, skip, &mut scratch, &mut list, |e| {
@@ -700,20 +756,15 @@ pub fn decode_passes_input(samples: &[f32], skip: usize, sent: &[Sent], setup: &
             PassEvent::Step { pass, step } => {
                 match step {
                     PassStep::Sync => at = None,
-                    PassStep::Candidate(Stage::Refine) => at = Some(at.map_or(0, |i| i + 1)),
-                    PassStep::Candidate(Stage::Osd) => {
-                        osd_ran.insert((pass, at.expect("a candidate's first stage")));
-                    }
-                    PassStep::Candidate(Stage::SecondAttempt) => second_attempts += 1,
-                    PassStep::Candidate(Stage::Snr) if prev == Some(Stage::Osd) => {
-                        osd_decoded.insert((pass, at.expect("a candidate's first stage")));
+                    PassStep::Candidate(st) => {
+                        if st == Stage::Refine {
+                            at = Some(at.map_or(0, |i| i + 1));
+                        }
+                        let i = at.expect("a candidate's first stage");
+                        origins.stage(pass, i, st);
                     }
                     _ => {}
                 }
-                prev = match step {
-                    PassStep::Candidate(st) => Some(st),
-                    _ => None,
-                };
                 let t = (now - last).as_secs_f64();
                 let name = match step {
                     PassStep::Subtract => "subtract",
@@ -771,7 +822,7 @@ pub fn decode_passes_input(samples: &[f32], skip: usize, sent: &[Sent], setup: &
         .finish_payloads()
         .iter()
         .enumerate()
-        .map(|(i, d)| record(d, osd_decoded.contains(&(pass_of(i), d.candidate))))
+        .map(|(i, d)| origins.record(d, pass_of(i)))
         .collect();
     // The last pass's failures, found again (deterministic, not timed).
     let mut failed: Vec<(usize, BpFailure)> = Vec::new();
@@ -800,8 +851,9 @@ pub fn decode_passes_input(samples: &[f32], skip: usize, sent: &[Sent], setup: &
         seconds: seconds.into_iter().collect(),
         outcomes,
         passes: Some(passes),
-        osd_runs: osd_ran.len() as u64,
-        second_attempts,
+        osd_runs: origins.osd_ran.len() as u64,
+        second_attempts: origins.second_attempts,
+        msd_attempts: origins.msd_attempts,
     }
 }
 
@@ -883,6 +935,7 @@ pub fn decode_slot(set: &str, block: &str, index: usize, slot: &Slot, setup: &Se
         passes: d.passes,
         osd_runs: d.osd_runs,
         second_attempts: d.second_attempts,
+        msd_attempts: d.msd_attempts,
     }
 }
 
@@ -923,4 +976,58 @@ pub fn run(spec: &str, out: &Path, sets: &str, block: &str) -> Result<(), String
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn slot(msd: bool, msd_attempts: u64) -> SlotResult {
+        SlotResult {
+            set: "crowded".into(),
+            block: "main".into(),
+            index: 3,
+            seed: 7,
+            point: "p".into(),
+            sample_hash: 9,
+            sent: Vec::new(),
+            decodes: vec![DecodeRecord {
+                payload: 0x1234,
+                freq: 1_000.5,
+                dt: 0.25,
+                snr: -18.0,
+                score: 3_500,
+                candidate: 2,
+                hard_errors: 27,
+                rounds: 30,
+                osd: true,
+                tier2: true,
+                msd,
+            }],
+            counts: Counts::default(),
+            bp_rounds: 90,
+            seconds: Vec::new(),
+            outcomes: None,
+            passes: None,
+            osd_runs: 4,
+            second_attempts: 3,
+            msd_attempts,
+        }
+    }
+
+    /// The new keys are written only when set, so records without them
+    /// are as before, and read back.
+    #[test]
+    fn multi_symbol_keys_are_written_only_when_set() {
+        let plain = slot(false, 0).to_json();
+        assert!(!plain.contains("msd"), "{plain}");
+        let line = slot(true, 2).to_json();
+        assert!(
+            line.contains(",\"tier2\":true,\"msd\":true}")
+                && line.ends_with(",\"msd_attempts\":2}")
+        );
+        let back = SlotResult::from_json(&serde_json::from_str(&line).unwrap()).unwrap();
+        assert!(back.decodes[0].msd && back.msd_attempts == 2 && back.second_attempts == 3);
+        assert_eq!(back.to_json(), line);
+    }
 }

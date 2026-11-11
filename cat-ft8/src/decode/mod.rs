@@ -19,7 +19,9 @@
 //! Ordered-statistics decoding (amendment of 2026-11-01) and the second
 //! attempt with OSD-1's second tier (amendment of 2026-11-10) run on each
 //! pass's best candidates that belief propagation fails on
-//! ([`OsdConfig`], [`DecodeConfig::retry`]).
+//! ([`OsdConfig`], [`DecodeConfig::retry`]), and where the decode has the
+//! slot's audio, a third attempt by multi-symbol detection
+//! ([`MultiSymbolConfig`]).
 //!
 //! [`subtract`] removes one decoded signal from a slot's audio, for
 //! decoding the residual again, and [`Decoder::decode_passes`] runs the
@@ -39,8 +41,6 @@ pub mod decoder;
 pub(crate) mod fft;
 pub mod frontend;
 pub(crate) mod math;
-// Not used outside its tests until the decoder's multi-symbol attempt.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod multi_symbol;
 #[cfg(feature = "profile")]
 #[doc(hidden)]
@@ -66,8 +66,8 @@ pub(crate) mod testutil;
 pub use bp::{BpFailure, CheckRule};
 pub use decoder::{
     CandidateResult, CandidateScratch, Decode, DecodeConfig, DecodeList, DecodeReport, Decoder,
-    OsdConfig, PassEvent, PassReport, PassStep, PassesEnd, PassesReport, Stage, CANDIDATES,
-    HOST_DECODES, SMALL_DECODES,
+    MultiSymbolConfig, OsdConfig, PassEvent, PassReport, PassStep, PassesEnd, PassesReport, Stage,
+    CANDIDATES, HOST_DECODES, SMALL_DECODES,
 };
 pub use frontend::{Band, FrontEnd, Spectrogram, BIN_HZ, HOP, ROWS, ROW_ORIGIN};
 pub use snr::SNR_FLOOR_DB;

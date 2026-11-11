@@ -328,6 +328,9 @@ struct Origin {
     false_other: u64,
     /// The new run's false decodes the old run did not list in that slot.
     false_absent: u64,
+    /// The new run's multi-symbol attempts, and its decodes.
+    msd_attempts: u64,
+    msd_decodes: u64,
 }
 
 fn tally(set: &str, sa: &[SlotResult], sb: &[SlotResult]) -> Tally {
@@ -350,7 +353,9 @@ fn tally(set: &str, sa: &[SlotResult], sb: &[SlotResult]) -> Tally {
         let sent: Vec<u128> = x.sent.iter().map(|s| s.payload).collect();
         let o = &mut t.origin;
         o.osd_runs += y.osd_runs;
+        o.msd_attempts += y.msd_attempts;
         for d in &y.decodes {
+            o.msd_decodes += u64::from(d.msd);
             let true_one = sent.contains(&d.payload);
             o.osd_decodes += u64::from(d.osd);
             if !true_one {
@@ -637,6 +642,12 @@ fn compare_set(set: &str, block: &str, sa: &[SlotResult], sb: &[SlotResult], gai
             o.false_other,
             o.false_absent,
             if ok { "" } else { "  FALSE" }
+        );
+    }
+    if o.msd_attempts > 0 {
+        println!(
+            "  multi-symbol attempt (new run): runs {}, decodes {}",
+            o.msd_attempts, o.msd_decodes
         );
     }
     pass &= print_passes(sa, sb);

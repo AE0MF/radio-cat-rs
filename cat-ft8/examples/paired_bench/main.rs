@@ -97,6 +97,11 @@
 //! from the commit that set them), `small` off, and `osd=0:T` means off too. So a
 //! `host` run, and a `compare` against one, includes OSD-1 from 748f34d
 //! on; earlier `host` records are OSD-1 off (`host,osd=off` now).
+//! `msd=S:T2` adds the multi-symbol attempt on those the second attempt
+//! fails on whose sync score is at least S, its OSD-1's second tier up to
+//! T2 bits, and `msd=off` removes it (off in `host` and `small`). A
+//! one-pass `run` decodes each candidate with the slot's audio, as the
+//! passes do.
 //! `lone=X` runs pass 2 after a single pass-1 decode to subtract only if
 //! its SNR is at least X dB, `lone=off` always; `host` has −17 (earlier `host`
 //! records are `host,lone=off`).
@@ -248,7 +253,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use cat_ft8::decode::{Band, CheckRule, DecodeConfig, HOST_DECODES, SMALL_DECODES};
+use cat_ft8::decode::{
+    Band, CheckRule, DecodeConfig, MultiSymbolConfig, HOST_DECODES, SMALL_DECODES,
+};
 
 // --------------------------------------------------------------- config
 
@@ -340,6 +347,17 @@ pub fn parse_config(spec: &str) -> Result<Setup, String> {
                 v.parse()
                     .map_err(|_| format!("retry={v}: 0–65 535 candidates"))?,
             ),
+            "msd" if v == "off" => s.config.with_multi_symbol(None),
+            "msd" => {
+                let bad = || format!("msd={v}: S:T2 (a sync score, T2 0–255) or off");
+                let (score, t2) = v.split_once(':').ok_or_else(bad)?;
+                let (score, t2): (i32, u8) = match (score.parse(), t2.parse()) {
+                    (Ok(score), Ok(t2)) => (score, t2),
+                    _ => return Err(bad()),
+                };
+                s.config
+                    .with_multi_symbol(Some(MultiSymbolConfig::new(score, t2)))
+            }
             "lone" if v == "off" => s.config.with_lone_decode_min_snr(None),
             "lone" => s.config.with_lone_decode_min_snr(Some(num(v)? as f32)),
             "seg" | "drift" => s

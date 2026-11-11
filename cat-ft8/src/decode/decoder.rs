@@ -25,7 +25,9 @@
 //!    `&self` and a [`CandidateScratch`] that it fully re-initialises, so
 //!    it is a pure function of the workspace and the candidate index:
 //!    callers may run candidates on any number of threads, one scratch
-//!    each, in any order.
+//!    each, in any order. [`Decoder::decode_candidate_with_audio`] does
+//!    the same with the slot's audio, which the multi-symbol attempt
+//!    ([`DecodeConfig::multi_symbol`]) needs.
 //! 3. [`DecodeList::push`] takes the results in candidate-index order (an
 //!    index out of order is an error): failures are counted, a payload
 //!    already in the list is a duplicate (the lowest index is kept), and
@@ -85,6 +87,7 @@ use super::bp::{decode_soft, BpDecode, BpFailure, BpScratch, CheckRule};
 use super::fft::FftBuffer;
 use super::frontend::BIN_HZ;
 use super::frontend::{Band, FrontEnd, Spectrogram};
+use super::multi_symbol;
 use super::osd::{self, OsdScratch};
 use super::snr;
 use super::soft::soft_bits_by_metric;
@@ -203,7 +206,17 @@ pub struct DecodeConfig {
     /// failure). The counts take in both attempts' work:
     /// [`CandidateScratch::last_rounds`] and [`PassReport::bp_rounds`] add
     /// their rounds, [`DecodeReport::crc_failed`] their CRC failures.
+    /// A third attempt may follow the second
+    /// ([`DecodeConfig::multi_symbol`]), on the same candidates.
     pub retry: u16,
+    /// A third attempt, by multi-symbol detection, on those of each pass's
+    /// first [`DecodeConfig::retry`] candidates that the second attempt
+    /// fails on (see [`MultiSymbolConfig`]). **Only where the candidate
+    /// decode has the slot's audio** (the passes and
+    /// [`Decoder::decode_candidate_with_audio`]); [`Decoder::decode`] and
+    /// [`Decoder::decode_candidate`] never run it. `None` (both presets)
+    /// turns it off, and the output is then as without it.
+    pub multi_symbol: Option<MultiSymbolConfig>,
 }
 
 /// Ordered-statistics decoding of order 1 (OSD-1) after belief propagation
@@ -231,7 +244,8 @@ pub struct DecodeConfig {
 /// **Two tiers.** On the soft bits of the second attempt
 /// ([`DecodeConfig::retry`]) only, a codeword beyond `max_distance` and at
 /// most [`OsdConfig::tier2_max_distance`] bits away is also a decode (tier
-/// 2) if, besides the tests above, it is a standard (type 1) message
+/// 2; the multi-symbol attempt's soft bits have a second tier of their
+/// own, [`MultiSymbolConfig::tier2_max_distance`]) if, besides the tests above, it is a standard (type 1) message
 /// whose two calls are neither hashed nor suffixed with `/R`, read from
 /// the payload's fields. Beyond the first tier the CRC is nearly all that
 /// stands between a candidate and a false decode, and those messages are
@@ -273,6 +287,62 @@ impl OsdConfig {
         OsdConfig {
             tier2_max_distance,
             ..self
+        }
+    }
+}
+
+/// The multi-symbol attempt, for [`DecodeConfig::multi_symbol`]: a third
+/// attempt on a candidate both earlier attempts fail on, with soft bits
+/// from the slot's audio over blocks of three symbols (S. Franke, B.
+/// Somerville and J. Taylor, "The FT4 and FT8 Communication Protocols",
+/// QEX, July/August 2020, §6) rather than from the spectrogram's levels.
+///
+/// The candidate's audio is mixed down to its centre (tone 3.5), filtered
+/// by a 119-tap triangle and decimated by 60, and each symbol's tones are
+/// taken by 32-point sums; the frequency error left after the candidate's
+/// refinement is measured on the Costas arrays and taken out; and over
+/// each block of three symbols (a data symbol and its neighbours) the
+/// soft bits are taken by max-log over the powers of the block's coherent
+/// sums. A weak or spread signal whose single symbols are lost in the
+/// noise can still stand out over three. Then belief propagation, as
+/// configured, and where [`DecodeConfig::osd`] runs on the candidate,
+/// OSD-1 with its first tier at [`OsdConfig::max_distance`] and its second
+/// (plain standard messages only, as on the second attempt) up to
+/// [`MultiSymbolConfig::tier2_max_distance`]; a tier-2 decode is held back
+/// from subtraction until confirmed, as the second attempt's is. `f32`
+/// products and sums only (no FMA, no `f64`, no square root).
+///
+/// It runs on a candidate of rank below [`DecodeConfig::retry`] whose sync
+/// score is at least [`MultiSymbolConfig::min_score`] and whose second
+/// attempt failed, and only where the candidate decode has the slot's
+/// audio: in the passes ([`Decoder::decode_passes`]) and through
+/// [`Decoder::decode_candidate_with_audio`]. [`Decoder::decode`] and
+/// [`Decoder::decode_candidate`] have no audio and never run it, so a
+/// target that decodes from the spectrogram alone does not link it. Its
+/// working storage is the candidate's [`CandidateScratch`] and, while its
+/// soft bits are taken, the tone values (5 056 bytes) on the stack. Its
+/// soft bits and belief propagation are reported as
+/// [`Stage::MultiSymbol`], then [`Stage::Osd`] where OSD-1 runs.
+///
+/// The audio is read as the front end reads it: samples that are not
+/// finite or lie beyond ±2¹⁶ are read as 0 and as the limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MultiSymbolConfig {
+    /// The lowest sync score of a candidate it runs on.
+    pub min_score: i32,
+    /// The largest Hamming distance of OSD-1's second tier on its soft
+    /// bits (at or below [`OsdConfig::max_distance`]: no second tier).
+    pub tier2_max_distance: u8,
+}
+
+impl MultiSymbolConfig {
+    /// On candidates whose sync score is at least `min_score`, OSD-1's
+    /// second tier up to `tier2_max_distance` bits.
+    pub const fn new(min_score: i32, tier2_max_distance: u8) -> Self {
+        MultiSymbolConfig {
+            min_score,
+            tier2_max_distance,
         }
     }
 }
@@ -326,6 +396,7 @@ impl DecodeConfig {
         lone_decode_min_snr: Some(-17.0),
         osd: Some(OsdConfig::new(10, 21).with_tier2(31)),
         retry: 10,
+        multi_symbol: None,
     };
 
     /// Small targets: normalised min-sum, which costs about a third as
@@ -423,6 +494,15 @@ impl DecodeConfig {
     /// [`DecodeConfig::retry`].
     pub const fn with_retry(self, retry: u16) -> Self {
         DecodeConfig { retry, ..self }
+    }
+
+    /// With the multi-symbol attempt `multi_symbol` (`None`: off); see
+    /// [`MultiSymbolConfig`].
+    pub const fn with_multi_symbol(self, multi_symbol: Option<MultiSymbolConfig>) -> Self {
+        DecodeConfig {
+            multi_symbol,
+            ..self
+        }
     }
 
     /// Entries the candidate buffer needs: the larger of
@@ -635,12 +715,16 @@ pub enum Stage {
     BeliefPropagation,
     /// Ordered-statistics decoding and its acceptance tests (only when
     /// [`DecodeConfig::osd`] runs it, after belief propagation failed).
-    /// Reported again after [`Stage::SecondAttempt`] when it runs on the
-    /// second attempt's soft bits.
+    /// Reported again after [`Stage::SecondAttempt`] and
+    /// [`Stage::MultiSymbol`] when it runs on their soft bits.
     Osd,
     /// The second attempt's soft bits and belief propagation (only when
     /// [`DecodeConfig::retry`] runs it, after the first attempt failed).
     SecondAttempt,
+    /// The multi-symbol attempt's soft bits and belief propagation (only
+    /// when [`DecodeConfig::multi_symbol`] runs it, after the second
+    /// attempt failed).
+    MultiSymbol,
     /// Re-encoding the decoded payload and estimating the SNR (decodes
     /// only).
     Snr,
@@ -648,12 +732,13 @@ pub enum Stage {
 
 impl Stage {
     /// Every stage, in the order they first run.
-    pub const ALL: [Stage; 6] = [
+    pub const ALL: [Stage; 7] = [
         Stage::Refine,
         Stage::SoftBits,
         Stage::BeliefPropagation,
         Stage::Osd,
         Stage::SecondAttempt,
+        Stage::MultiSymbol,
         Stage::Snr,
     ];
 
@@ -665,12 +750,14 @@ impl Stage {
             Stage::BeliefPropagation => 2,
             Stage::Osd => 3,
             Stage::SecondAttempt => 4,
-            Stage::Snr => 5,
+            Stage::MultiSymbol => 5,
+            Stage::Snr => 6,
         }
     }
 
     /// A short snake-case name (`refine`, `soft_bits`,
-    /// `belief_propagation`, `osd`, `second_attempt`, `snr`).
+    /// `belief_propagation`, `osd`, `second_attempt`, `multi_symbol`,
+    /// `snr`).
     pub const fn name(self) -> &'static str {
         match self {
             Stage::Refine => "refine",
@@ -678,6 +765,7 @@ impl Stage {
             Stage::BeliefPropagation => "belief_propagation",
             Stage::Osd => "osd",
             Stage::SecondAttempt => "second_attempt",
+            Stage::MultiSymbol => "multi_symbol",
             Stage::Snr => "snr",
         }
     }
@@ -702,12 +790,15 @@ pub struct CandidateScratch {
 }
 
 /// A candidate's attempts, in the order they run: the first (soft bits
-/// from the logarithm of the tones' power) and the second
-/// ([`DecodeConfig::retry`]: their amplitude).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Attempt {
+/// from the logarithm of the tones' power), the second
+/// ([`DecodeConfig::retry`]: their amplitude) and the multi-symbol one
+/// ([`DecodeConfig::multi_symbol`]), with the audio it reads (from slot
+/// sample 0, the first `skip` missing) and its setting.
+#[derive(Clone, Copy)]
+enum Attempt<'a> {
     First,
     Amplitude,
+    MultiSymbol(&'a [f32], usize, MultiSymbolConfig),
 }
 
 /// What the counts need of a candidate's attempts before its last, once
@@ -855,9 +946,10 @@ impl core::fmt::Debug for DecodeList<'_> {
 
 impl CandidateScratch {
     /// Message-passing rounds the last candidate decoded with this scratch
-    /// ran, whatever its result (for cost measurement): both attempts'
-    /// where the second ([`DecodeConfig::retry`]) ran, so up to twice
-    /// [`DecodeConfig::max_rounds`].
+    /// ran, whatever its result (for cost measurement): every attempt's
+    /// where later ones ([`DecodeConfig::retry`],
+    /// [`DecodeConfig::multi_symbol`]) ran, so up to three times
+    /// [`DecodeConfig::max_rounds`] (the earlier attempts' at most 255).
     pub fn last_rounds(&self) -> u16 {
         u16::from(self.earlier().rounds) + u16::from(self.work.bp_rounds())
     }
@@ -909,16 +1001,16 @@ pub struct DecodeReport {
     /// Candidates that converged on the all-zero codeword (rejected).
     pub all_zero_rejected: usize,
     /// Belief-propagation attempts that converged on a codeword whose CRC
-    /// failed: every attempt, so a candidate whose second attempt
-    /// ([`DecodeConfig::retry`]) ran after such a first one counts once
-    /// more than its result shows (the CRC trials, which is what bounds
-    /// false decodes). Of these, [`DecodeReport::last_attempt_crc_failed`]
+    /// failed: every attempt, so a candidate whose later attempts
+    /// ([`DecodeConfig::retry`], [`DecodeConfig::multi_symbol`]) ran after
+    /// such earlier ones counts once more for each than its result shows
+    /// (the CRC trials, which is what bounds false decodes). Of these, [`DecodeReport::last_attempt_crc_failed`]
     /// are candidates' results.
     pub crc_failed: usize,
     /// Candidates whose result is a CRC failure (their last attempt's):
     /// with `decoded`, `duplicates`, `all_zero_rejected` and
-    /// `not_converged`, one count per candidate kept. Without the second
-    /// attempt, equal to [`DecodeReport::crc_failed`].
+    /// `not_converged`, one count per candidate kept. Without the later
+    /// attempts, equal to [`DecodeReport::crc_failed`].
     pub last_attempt_crc_failed: usize,
     /// Candidates without a codeword within the round limit.
     pub not_converged: usize,
@@ -1110,23 +1202,64 @@ impl<'a> Decoder<'a> {
         &self,
         index: usize,
         scratch: &mut CandidateScratch,
+        done: impl FnMut(Stage),
+    ) -> Option<CandidateResult> {
+        self.decode_candidate_from(index, scratch, None, done)
+    }
+
+    /// [`Decoder::decode_candidate_staged`] with the slot's audio, as the
+    /// passes decode a candidate: `audio[0]` is slot sample 0 and the
+    /// first `skip` samples are missing, as for [`Decoder::decode_passes`]
+    /// (in a pass after the first, the residual it decodes). The audio is
+    /// read by the multi-symbol attempt only
+    /// ([`DecodeConfig::multi_symbol`]); without it the result is
+    /// [`Decoder::decode_candidate_staged`]'s. A caller running the passes
+    /// itself decodes each candidate this way to get the passes' results.
+    pub fn decode_candidate_with_audio(
+        &self,
+        index: usize,
+        scratch: &mut CandidateScratch,
+        audio: &[f32],
+        skip: usize,
+        done: impl FnMut(Stage),
+    ) -> Option<CandidateResult> {
+        self.decode_candidate_from(index, scratch, Some((audio, skip)), done)
+    }
+
+    /// The candidate decode, with the slot's audio and its `skip` where
+    /// the caller has them. Inlined into both callers, so that without
+    /// the audio the multi-symbol attempt is not compiled in.
+    #[inline(always)]
+    fn decode_candidate_from(
+        &self,
+        index: usize,
+        scratch: &mut CandidateScratch,
+        audio: Option<(&[f32], usize)>,
         mut done: impl FnMut(Stage),
     ) -> Option<CandidateResult> {
         let c = *self.candidates().get(index)?;
         let CandidateScratch { llr, work, hist } = scratch;
         let (frac_row, frac_bin) = sync::refine(&self.spec, &c);
         done(Stage::Refine);
-        // OSD-1 runs on this candidate after either attempt fails.
+        // OSD-1 runs on this candidate after any attempt that fails.
         let osd = self
             .config
             .osd
             .filter(|cfg| index < usize::from(cfg.candidates));
+        // The multi-symbol attempt, where it may run on this candidate.
+        let multi_symbol = match (audio, self.config.multi_symbol) {
+            (Some((audio, skip)), Some(cfg)) if c.score >= cfg.min_score => {
+                Some(Attempt::MultiSymbol(audio, skip, cfg))
+            }
+            _ => None,
+        };
+        let base = (self.spec.band().first_bin() + usize::from(c.base)) as f32 + frac_bin;
         // The first attempt, then on its failure (within `retry`) the
-        // second: the same steps with the amplitude metric's soft bits and
-        // OSD-1's second tier, in the same soft-bit buffer and belief
-        // propagation's storage, so it needs no memory of its own. One
-        // loop rather than the steps written twice: the Cortex-M33 image's
-        // code is the smaller for it.
+        // later ones: the same steps with other soft bits and OSD-1's
+        // second tier, in the same soft-bit buffer and belief
+        // propagation's storage, so they need no memory of their own. One
+        // loop rather than the steps written out for each attempt: the
+        // Cortex-M33 image's code is the smaller for it.
         let target = self.config.llr_scale;
         let mut attempt = Attempt::First;
         // The attempts before the last for the counts, as their histogram
@@ -1136,33 +1269,46 @@ impl<'a> Decoder<'a> {
         let mut earlier = Earlier::default();
         let mut first = 0u16;
         let decoded = loop {
-            let amplitude = attempt == Attempt::Amplitude;
-            soft_bits_by_metric(&self.spec, &c, frac_row, frac_bin, target, llr, amplitude);
-            if !amplitude {
-                done(Stage::SoftBits);
-            }
+            // The soft bits, and OSD-1's second tier on them (at the first
+            // tier's limit: none).
+            let tier2 = match attempt {
+                Attempt::First | Attempt::Amplitude => {
+                    let amplitude = matches!(attempt, Attempt::Amplitude);
+                    soft_bits_by_metric(&self.spec, &c, frac_row, frac_bin, target, llr, amplitude);
+                    if !amplitude {
+                        done(Stage::SoftBits);
+                    }
+                    osd.map_or(0, |cfg| {
+                        if amplitude {
+                            cfg.tier2_max_distance
+                        } else {
+                            cfg.max_distance
+                        }
+                    })
+                }
+                Attempt::MultiSymbol(audio, skip, cfg) => {
+                    let t0 = multi_symbol::start_sample(c.start_row, frac_row);
+                    multi_symbol::candidate_soft_bits(audio, skip, t0, base * BIN_HZ, target, llr);
+                    cfg.tier2_max_distance
+                }
+            };
             let bp = work.bp();
             let mut decoded = decode_soft(llr, self.config.rule, self.config.max_rounds, bp);
             let rounds = bp.rounds();
-            done(if amplitude {
-                Stage::SecondAttempt
-            } else {
-                Stage::BeliefPropagation
+            done(match attempt {
+                Attempt::First => Stage::BeliefPropagation,
+                Attempt::Amplitude => Stage::SecondAttempt,
+                Attempt::MultiSymbol(..) => Stage::MultiSymbol,
             });
             if let (Err(failure), Some(cfg)) = (decoded, osd) {
-                // The second tier on the second attempt's soft bits only.
-                let tier2 = if amplitude {
-                    cfg.tier2_max_distance
-                } else {
-                    cfg.max_distance
-                };
                 decoded =
                     osd_decode(llr, work.osd(), rounds, cfg.max_distance, tier2).ok_or(failure);
                 done(Stage::Osd);
             }
             let next = match attempt {
                 Attempt::First => Some(Attempt::Amplitude),
-                Attempt::Amplitude => None,
+                Attempt::Amplitude => multi_symbol,
+                Attempt::MultiSymbol(..) => None,
             };
             let next = next.filter(|_| decoded.is_err() && index < usize::from(self.config.retry));
             let Some(next) = next else {
@@ -1177,7 +1323,6 @@ impl<'a> Decoder<'a> {
             attempt = next;
         };
         let result = decoded.map(|d| {
-            let base = (self.spec.band().first_bin() + usize::from(c.base)) as f32 + frac_bin;
             let tones = crate::encode_payload(&d.payload);
             let snr_db = snr::estimate(&self.spec, &c, frac_row, frac_bin, &tones, hist);
             done(Stage::Snr);
@@ -1230,15 +1375,19 @@ impl<'a> Decoder<'a> {
     /// whole buffer wherever a decoded waveform overlaps it. A `skip` at or
     /// beyond the buffer's end feeds no samples. Pass 1 runs [`Decoder::start_slot`],
     /// [`Decoder::skip`]`(skip)`, [`Decoder::feed`]`(&audio[skip..])`,
-    /// [`Decoder::find_candidates`] and every candidate in order — exactly
-    /// [`Decoder::decode`] after feeding the audio — and then
+    /// [`Decoder::find_candidates`] and every candidate in order with the
+    /// audio ([`Decoder::decode_candidate_with_audio`]) — exactly
+    /// [`Decoder::decode`] after feeding the audio, but for the
+    /// multi-symbol attempt ([`DecodeConfig::multi_symbol`]), which needs
+    /// the audio — and then
     /// [`Decoder::decode_further_passes`] runs the rest. So on return
     /// `audio` holds the slot less every decode of every pass but the last
     /// (with one pass it is unchanged), and a payload is listed once, at
     /// its first decode.
     ///
-    /// With one pass this is [`Decoder::decode`] after feeding the audio:
-    /// the same list, and the same report in [`PassesReport::report`].
+    /// With one pass and no multi-symbol attempt this is
+    /// [`Decoder::decode`] after feeding the audio: the same list, and the
+    /// same report in [`PassesReport::report`].
     ///
     /// **Memory.** `scratch` is the candidates' working storage, as for
     /// [`Decoder::decode`]. The subtractions between passes hold their
@@ -1255,7 +1404,9 @@ impl<'a> Decoder<'a> {
     /// its call frames (about 7.4 KB in all in the Cortex-M33 link check:
     /// `subtract` and its time search's frames; the larger figure in
     /// ADR 0024 adds the check program's own frames above them),
-    /// only when more than one pass runs.
+    /// only when more than one pass runs. The multi-symbol attempt, where
+    /// configured, holds its tone values (5 056 bytes) on the stack while
+    /// it takes a candidate's soft bits.
     ///
     /// The spectrogram ([`Decoder::spectrogram`]) and the candidates
     /// ([`Decoder::candidates`]) are the last pass's on return, unless the
@@ -1312,7 +1463,11 @@ impl<'a> Decoder<'a> {
     /// [`Decoder::skip`]) and decoded into `list` with [`Decoder::decode`]
     /// or the split API (adding its earlier attempts' CRC failures with
     /// [`DecodeList::count_earlier_crc_failures`] for the same
-    /// counts), with no search or feed since. `audio` is the
+    /// counts), with no search or feed since. With the multi-symbol
+    /// attempt ([`DecodeConfig::multi_symbol`]), pass 1's candidates are
+    /// decoded as the passes decode them only through the split API with
+    /// [`Decoder::decode_candidate_with_audio`]; [`Decoder::decode`] runs
+    /// them without it. `audio` is the
     /// slot as pass 1 saw it, from slot sample 0, with `skip` as in
     /// [`Decoder::decode_passes`]; it is overwritten with the residual.
     ///
@@ -1320,7 +1475,9 @@ impl<'a> Decoder<'a> {
     /// example: [`Decoder::feed_i16`] takes sample `x` as
     /// `f32::from(x) / 32 768.0` (exactly; the scale is a power of two), so
     /// with `audio` holding those values the list, report and residual are
-    /// bit for bit those of [`Decoder::decode_passes`] on `audio`.
+    /// bit for bit those of [`Decoder::decode_passes`] on `audio` (pass 1's
+    /// candidates decoded with the audio where the multi-symbol attempt
+    /// is configured).
     ///
     /// **Memory** as for [`Decoder::decode_passes`]: `scratch` is the
     /// candidates' (pass 1 can use the same one), the subtractions use the
@@ -1514,7 +1671,7 @@ impl<'a> Decoder<'a> {
         .is_break();
         let mut bp_rounds = 0;
         for i in 0..self.sync.kept {
-            let r = self.decode_candidate_staged(i, scratch, |stage| {
+            let r = self.decode_candidate_with_audio(i, scratch, audio, skip, |stage| {
                 *stop |= event(PassEvent::Step {
                     pass,
                     step: PassStep::Candidate(stage),

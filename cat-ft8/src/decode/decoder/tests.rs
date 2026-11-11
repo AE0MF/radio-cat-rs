@@ -825,9 +825,9 @@ fn memory_per_item_is_bounded() {
     #[cfg(not(target_pointer_width = "64"))]
     assert!(size_of::<CandidateScratch>() <= 5_900);
     assert!(size_of::<Candidate>() <= 8);
-    // Borrows, counters and the configuration (200 B with 64-bit
-    // pointers).
-    assert!(size_of::<Decoder<'static>>() <= 224);
+    // Borrows, counters and the configuration (232 B with 64-bit
+    // pointers, 8 of them the multi-symbol attempt's setting).
+    assert!(size_of::<Decoder<'static>>() <= 232);
 }
 
 #[test]
@@ -903,6 +903,7 @@ fn staged_decoding_reports_its_stages_and_gives_the_same_result() {
             "belief_propagation",
             "osd",
             "second_attempt",
+            "multi_symbol",
             "snr"
         ]
     );
@@ -2366,4 +2367,195 @@ fn the_counts_take_in_both_attempts() {
         crc_all += crc_first;
     }
     assert!(crc_all >= 1 && checked >= 3, "{crc_all} {checked}");
+}
+
+/// One signal at `snr_db` (1 234.5 Hz, 0.1 s) in noise seeded by `seed`.
+fn lone_weak_slot(snr_db: f64, seed: u64) -> Vec<f32> {
+    let mut s = empty_slot();
+    add_signal(
+        &mut s,
+        &symbols_of("CQ K1ABC FN42"),
+        1_234.5,
+        0.1,
+        amplitude_for(snr_db),
+    );
+    add_noise(&mut s, NOISE_RMS, seed);
+    s
+}
+
+/// One pass with the multi-symbol attempt at `min_score`, OSD-1's second
+/// tier on it to 28 bits.
+fn with_multi_symbol(min_score: i32) -> DecodeConfig {
+    DecodeConfig::HOST
+        .with_passes(1)
+        .with_multi_symbol(Some(MultiSymbolConfig::new(min_score, 28)))
+}
+
+/// A seeded −20 dB signal neither of the first two attempts decodes; the
+/// multi-symbol attempt does, by belief propagation, reported as a stage
+/// of its own. Without the audio, below its minimum sync score (at it,
+/// the attempt runs), or with no later attempts (`retry` 0), the decode
+/// is as without it.
+#[test]
+fn the_multi_symbol_attempt_recovers_what_both_attempts_missed() {
+    let s = lone_weak_slot(-20.0, 102);
+    let (off, ..) = passes(&s, 0, DecodeConfig::HOST.with_passes(1));
+    assert!(off.is_empty());
+    let (on, report, ..) = passes(&s, 0, with_multi_symbol(3_000));
+    assert_eq!(on.len(), 1);
+    let d = on[0];
+    assert_eq!(
+        d.payload,
+        crate::encode("CQ K1ABC FN42", &mut NoHashes)
+            .unwrap()
+            .payload
+    );
+    assert!(
+        d.candidate == 0 && !d.tier2() && d.score() == 3_946,
+        "{d:?}"
+    );
+    assert!(
+        (d.freq_hz - 1_234.5).abs() < 1.0 && (d.dt - 0.1).abs() < 0.03,
+        "{d:?}"
+    );
+    // Its candidate, by hand: with the audio, the passes' result and
+    // stages; without it, the decode without the attempt.
+    let mut b = Bufs::new(Band::DEFAULT);
+    let mut dec = b.decoder(with_multi_symbol(3_000));
+    dec.feed(&s);
+    assert_eq!(dec.find_candidates().kept, report.report.candidates_kept);
+    let mut scratch = Box::new(CandidateScratch::new());
+    let mut stages = Vec::new();
+    let got = dec.decode_candidate_with_audio(0, &mut scratch, &s, 0, |st| stages.push(st));
+    assert_eq!(got, Some(Ok(d)));
+    assert_eq!(
+        stages,
+        [
+            Stage::Refine,
+            Stage::SoftBits,
+            Stage::BeliefPropagation,
+            Stage::Osd,
+            Stage::SecondAttempt,
+            Stage::Osd,
+            Stage::MultiSymbol,
+            Stage::Snr,
+        ]
+    );
+    // Three attempts' rounds: the first two's 30 each, then the third's.
+    assert_eq!(scratch.last_rounds(), 60 + u16::from(d.rounds));
+    assert!(dec
+        .decode_candidate_staged(0, &mut scratch, |_| {})
+        .unwrap()
+        .is_err());
+    // Its minimum score is the candidate's own: it still runs.
+    let (at, ..) = passes(&s, 0, with_multi_symbol(3_946));
+    assert_eq!(at, on);
+    let (above, ..) = passes(&s, 0, with_multi_symbol(3_947));
+    let (no_retry, ..) = passes(&s, 0, with_multi_symbol(3_000).with_retry(0));
+    assert!(above.is_empty() && no_retry.is_empty());
+}
+
+/// A seeded −21 dB signal the multi-symbol attempt decodes by OSD-1's
+/// second tier, 27 bits from its hard decisions: flagged as such, and not
+/// decoded with the tier's limit below that.
+#[test]
+fn the_multi_symbol_attempt_takes_its_own_second_tier() {
+    let s = lone_weak_slot(-21.0, 101);
+    let (on, ..) = passes(&s, 0, with_multi_symbol(3_000));
+    assert_eq!(on.len(), 1);
+    assert!(on[0].tier2() && on[0].hard_errors == 27, "{:?}", on[0]);
+    let lower = DecodeConfig::HOST
+        .with_passes(1)
+        .with_multi_symbol(Some(MultiSymbolConfig::new(3_000, 26)));
+    let (off, ..) = passes(&s, 0, lower);
+    assert!(off.is_empty(), "{off:?}");
+}
+
+/// A candidate the earlier attempts decode is decoded the same with the
+/// multi-symbol attempt on; on one they fail on, within `retry` and at or
+/// above the minimum score, the attempt follows with its stages (OSD-1
+/// after it within OSD-1's candidates, when nothing decodes); elsewhere
+/// the result and stages are as without it.
+#[test]
+fn the_earlier_attempts_are_untouched_and_the_multi_symbol_stages_follow() {
+    const MIN_SCORE: i32 = 2_000;
+    let osd = OsdConfig::new(6, 21).with_tier2(31);
+    let base = DecodeConfig::HOST.with_passes(1).with_osd(Some(osd));
+    let on = base.with_multi_symbol(Some(MultiSymbolConfig::new(MIN_SCORE, 28)));
+    let mut ran = 0;
+    for seed in [7, 33] {
+        let slot = weak_slot(seed);
+        let mut bufs = [Bufs::new(Band::DEFAULT), Bufs::new(Band::DEFAULT)];
+        let [b0, b1] = &mut bufs;
+        let (mut without, mut with) = (b0.decoder(base), b1.decoder(on));
+        for d in [&mut without, &mut with] {
+            d.feed(&slot);
+        }
+        let kept = without.find_candidates().kept;
+        assert_eq!(with.find_candidates().kept, kept);
+        let mut scratch = Box::new(CandidateScratch::new());
+        for i in 0..kept {
+            let mut want = Vec::new();
+            let earlier = without
+                .decode_candidate_with_audio(i, &mut scratch, &slot, 0, |st| want.push(st))
+                .unwrap();
+            let mut stages = Vec::new();
+            let got = with
+                .decode_candidate_with_audio(i, &mut scratch, &slot, 0, |st| stages.push(st))
+                .unwrap();
+            let score = with.candidates()[i].score;
+            if earlier.is_ok() || i >= 10 || score < MIN_SCORE {
+                assert_eq!((got, &stages), (earlier, &want), "candidate {i}");
+                continue;
+            }
+            ran += 1;
+            want.push(Stage::MultiSymbol);
+            if i < 6 && (got.is_err() || stages.get(want.len()) == Some(&Stage::Osd)) {
+                want.push(Stage::Osd);
+            }
+            if got.is_ok() {
+                want.push(Stage::Snr);
+            }
+            assert_eq!(stages, want, "candidate {i}");
+        }
+    }
+    assert!(ran >= 4, "{ran}");
+}
+
+/// A strong signal of a codeword whose CRC fails: every attempt's belief
+/// propagation converges on it, so each counts a CRC trial. With the
+/// multi-symbol attempt, the candidate's two earlier attempts' failures
+/// are counted, its result being the third's; the report counts all
+/// three.
+#[test]
+fn every_attempts_crc_failure_is_counted() {
+    let payload = crate::encode("CQ K1ABC FN42", &mut NoHashes)
+        .unwrap()
+        .payload;
+    let symbols = crate::symbols::map(&crate::ldpc::encode(crate::crc::append_crc(&payload) ^ 1));
+    let mut s = empty_slot();
+    add_signal(&mut s, &symbols, 1_234.5, 0.1, amplitude_for(-8.0));
+    add_noise(&mut s, NOISE_RMS, 3);
+    for (config, earlier) in [
+        (DecodeConfig::HOST.with_passes(1), 1),
+        (with_multi_symbol(0), 2),
+    ] {
+        let mut b = Bufs::new(Band::DEFAULT);
+        let mut dec = b.decoder(config);
+        dec.feed(&s);
+        dec.find_candidates();
+        let mut scratch = Box::new(CandidateScratch::new());
+        let got = dec.decode_candidate_with_audio(0, &mut scratch, &s, 0, |_| {});
+        assert_eq!(got, Some(Err(BpFailure::Crc)));
+        assert_eq!(scratch.earlier_crc_failures(), earlier);
+        let mut store = [Decode::EMPTY; 8];
+        let mut list = DecodeList::new(&mut store);
+        list.push(0, &got.unwrap()).unwrap();
+        list.count_earlier_crc_failures(usize::from(earlier));
+        let r = dec.report(&list);
+        assert_eq!(
+            (r.crc_failed, r.last_attempt_crc_failed),
+            (1 + usize::from(earlier), 1)
+        );
+    }
 }

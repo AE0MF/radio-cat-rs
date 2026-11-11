@@ -317,6 +317,26 @@ pub(crate) fn tone_values(
     erased
 }
 
+/// The multi-symbol attempt's soft bits for a candidate whose symbol 0
+/// starts at slot sample `t0`, with tone 0 at `f0_hz`: [`tone_values`],
+/// [`correct_frequency`], then [`soft_bits`] scaled to `target`. Out of
+/// line, so that the tone values (5 056 bytes) are on the stack only while
+/// it runs.
+#[inline(never)]
+pub(crate) fn candidate_soft_bits(
+    audio: &[f32],
+    skip: usize,
+    t0: i32,
+    f0_hz: f32,
+    target: f32,
+    llr: &mut [f32; N],
+) {
+    let mut cells = [[[0.0f32; 2]; 8]; SYMBOL_COUNT];
+    let erased = tone_values(audio, skip, t0, f0_hz, &mut cells);
+    correct_frequency(&mut cells, erased);
+    soft_bits(&cells, erased, target, llr);
+}
+
 /// Soft bits from `cells` ([`tone_values`], `erased` its erasures) over
 /// blocks of three symbols, scaled so that the mean magnitude over the bits
 /// not erased is `target`; an erased symbol's bits are exactly 0.

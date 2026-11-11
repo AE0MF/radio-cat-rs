@@ -101,7 +101,7 @@
 //!
 //! # Decode command output (format version 0)
 //!
-//! `cat-ft8-decode FILE.wav [--config host|small[,passes=N][,osd=C:T[:T2]|off][,retry=N][,lone=X|off]] [--raw] [--profile]`
+//! `cat-ft8-decode FILE.wav [--config host|small[,passes=N][,osd=C:T[:T2]|off][,retry=N][,msd=S:T2|off][,lone=X|off]] [--raw] [--profile]`
 //! reads a 12 kHz mono 16-bit PCM WAV file. Its first 15 s are the slot: a
 //! shorter file is decoded as a partial slot, and samples after 15 s are
 //! ignored (and not read). Other sample rates and channel counts are
@@ -123,7 +123,12 @@
 //! up to T2 bits, `decode::OsdConfig::with_tier2`); `,retry=N` sets
 //! `decode::DecodeConfig::with_retry` (a second attempt on those of each
 //! pass's first N candidates that the first attempt fails on; 0 turns it
-//! off); `,lone=X` sets
+//! off); `,msd=S:T2` sets `decode::DecodeConfig::with_multi_symbol` with
+//! `decode::MultiSymbolConfig::new(S, T2)` (a third attempt, by
+//! multi-symbol detection from the audio, on those the second attempt
+//! fails on whose sync score is at least S, its OSD-1's second tier up to
+//! T2 bits; off in both configurations) and `,msd=off` turns it off;
+//! `,lone=X` sets
 //! `decode::DecodeConfig::with_lone_decode_min_snr` (pass 2 after a
 //! single pass-1 decode to subtract runs only if its SNR is at least X dB;
 //! `host` has −17) and `,lone=off` always runs it; the output format is

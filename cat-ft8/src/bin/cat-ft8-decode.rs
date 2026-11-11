@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! `cat-ft8-decode FILE.wav [--config host|small[,passes=N][,osd=C:T[:T2]|off][,retry=N][,lone=X|off]] [--raw] [--profile]`
+//! `cat-ft8-decode FILE.wav [--config host|small[,passes=N][,osd=C:T[:T2]|off][,retry=N][,msd=S:T2|off][,lone=X|off]] [--raw] [--profile]`
 //!
 //! Decodes one FT8 slot from a 12 kHz mono 16-bit WAV file and prints one
 //! JSON object per decode, in output format version 0 (see the crate docs,
@@ -31,7 +31,10 @@
 //! it). `retry=N` sets the second attempt on those of each pass's first N
 //! candidates that the first attempt fails on
 //! (`decode::DecodeConfig::retry`; 10 in `host` and `small`, 0 turns it
-//! off). A tier-2 decode's line ends with `"tier2": true`. `lone=X` runs pass 2 after a
+//! off). `msd=S:T2` sets the multi-symbol attempt on those of them the
+//! second attempt fails on whose sync score is at least S, its OSD-1's
+//! second tier up to T2 bits (`decode::MultiSymbolConfig::new(S, T2)`;
+//! off in `host` and `small`); `msd=off` turns it off. A tier-2 decode's line ends with `"tier2": true`. `lone=X` runs pass 2 after a
 //! single pass-1 decode to subtract only if its SNR is at least X dB
 //! (`decode::DecodeConfig::lone_decode_min_snr`; `host` has −17, `small`
 //! runs one pass); `lone=off` always runs it. `--profile` adds per-pass keys when more than one
@@ -48,8 +51,8 @@ use std::time::Instant;
 
 use cat_ft8::decode::{
     Band, Candidate, CandidateScratch, Decode, DecodeConfig, DecodeList, Decoder, FrontEnd,
-    OsdConfig, PassEvent, PassReport, PassStep, PassesReport, Stage, HOST_DECODES, SMALL_DECODES,
-    TABLE_BYTES,
+    MultiSymbolConfig, OsdConfig, PassEvent, PassReport, PassStep, PassesReport, Stage,
+    HOST_DECODES, SMALL_DECODES, TABLE_BYTES,
 };
 use cat_ft8::message::CallTable;
 use cat_ft8::{wav, SAMPLE_RATE, SLOT_SAMPLES};
@@ -58,7 +61,7 @@ use cat_ft8::{wav, SAMPLE_RATE, SLOT_SAMPLES};
 /// its error (one spelling).
 macro_rules! config_options {
     () => {
-        "[,passes=N][,osd=C:T[:T2]|off][,retry=N][,lone=X|off]"
+        "[,passes=N][,osd=C:T[:T2]|off][,retry=N][,msd=S:T2|off][,lone=X|off]"
     };
 }
 
@@ -137,7 +140,8 @@ fn parse() -> Result<Parsed, String> {
 
 /// `host` or `small`, optionally followed by `,passes=N` (1–3),
 /// `,osd=C:T` or `,osd=C:T:T2` (C 0–65 535 candidates, T and T2 0–255
-/// bits) or `,osd=off`, `,retry=N` (0–65 535 candidates), and `,lone=X`
+/// bits) or `,osd=off`, `,retry=N` (0–65 535 candidates), `,msd=S:T2`
+/// (S a sync score, T2 0–255 bits) or `,msd=off`, and `,lone=X`
 /// (dB, finite) or `,lone=off`.
 fn parse_config(spec: Option<&str>) -> Result<Setup, String> {
     let bad = || {
@@ -184,6 +188,16 @@ fn parse_config(spec: Option<&str>) -> Result<Setup, String> {
             Some(("retry", n)) => {
                 let n: u16 = n.parse().map_err(|_| bad())?;
                 setup.config = setup.config.with_retry(n);
+            }
+            Some(("msd", "off")) => setup.config = setup.config.with_multi_symbol(None),
+            Some(("msd", st)) => {
+                let (score, t2) = st.split_once(':').ok_or_else(bad)?;
+                let (score, t2): (i32, u8) = match (score.parse(), t2.parse()) {
+                    (Ok(score), Ok(t2)) => (score, t2),
+                    _ => return Err(bad()),
+                };
+                let msd = MultiSymbolConfig::new(score, t2);
+                setup.config = setup.config.with_multi_symbol(Some(msd));
             }
             Some(("lone", "off")) => setup.config = setup.config.with_lone_decode_min_snr(None),
             Some(("lone", x)) => {
@@ -573,6 +587,7 @@ fn main() -> ExitCode {
             println!("  ,osd=C:T|off    OSD-1 on each pass's first C failed candidates, at most T bits; off (or 0:T) turns it off");
             println!("  ,osd=C:T:T2     as C:T, with a second tier up to T2 bits on the second attempt (standard messages only)");
             println!("  ,retry=N        a second attempt (amplitude soft bits) on those of each pass's first N candidates the first fails on; 0 turns it off");
+            println!("  ,msd=S:T2|off   a third attempt (multi-symbol soft bits from the audio) on those the second fails on of sync score at least S, OSD-1's second tier up to T2 bits; off turns it off");
             println!("  --raw           also print decodes whose payload did not unpack");
             println!("  --profile       add one line of timings, memory and counts");
             return ExitCode::SUCCESS;
