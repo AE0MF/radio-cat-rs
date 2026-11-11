@@ -31,7 +31,7 @@
 //! it). `osd2=L:T2` adds order 2 in the second attempt's OSD over pairs
 //! of the L least reliable basis rows, its codewords' second tier up to
 //! T2 bits (`decode::DecodeConfig::with_order2` with
-//! `decode::Order2Config::new(L, T2)`; off in `host` and `small`, and L 0
+//! `decode::Order2Config::new(L, T2)`; 32:28 in `host`, and L 0
 //! or 1 is off), where OSD runs (the command's candidates always have the
 //! slot's audio); `osd2=off` turns it off, and `osd=` leaves it alone.
 //! `retry=N` sets the second attempt on those of each pass's first N
@@ -40,7 +40,7 @@
 //! off). `msd=S:T2` sets the multi-symbol attempt on those of them the
 //! second attempt fails on whose sync score is at least S, its OSD-1's
 //! second tier up to T2 bits (`decode::MultiSymbolConfig::new(S, T2)`;
-//! off in `host` and `small`); `msd=off` turns it off. A tier-2 decode's line ends with `"tier2": true`. `lone=X` runs pass 2 after a
+//! 3000:28 in `host`, off in `small`); `msd=off` turns it off. A tier-2 decode's line ends with `"tier2": true`. `lone=X` runs pass 2 after a
 //! single pass-1 decode to subtract only if its SNR is at least X dB
 //! (`decode::DecodeConfig::lone_decode_min_snr`; `host` has −17, `small`
 //! runs one pass); `lone=off` always runs it. `--profile` adds per-pass keys when more than one
@@ -597,7 +597,7 @@ fn main() -> ExitCode {
         Ok(Parsed::Run(a)) => a,
         Ok(Parsed::Help) => {
             println!("{USAGE}");
-            println!("  --config host   100–3100 Hz, sum-product, three passes, OSD-1 10:21:31, second attempt on 10, 128 decodes (the default)");
+            println!("  --config host   100–3100 Hz, sum-product, three passes, OSD-1 10:21:31, second attempt on 10 with order 2 at 32:28, multi-symbol attempt at 3000:28, 128 decodes (the default)");
             println!("  --config small  200–2900 Hz, min-sum, second attempt on 10, 64 decodes");
             println!("  ,passes=N       after either: decode in N passes (1–3), subtracting each pass's decodes");
             println!("  ,osd=C:T|off    OSD-1 on each pass's first C failed candidates, at most T bits; off (or 0:T) turns it off");

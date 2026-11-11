@@ -677,18 +677,21 @@ fn multi_pass_slots() -> Vec<(Vec<f32>, usize, Vec<Payload>)> {
 /// decodes per slot are unchanged, the residuals' bits are not; re-pinned
 /// when the presets took the second attempt and OSD-1's second tier,
 /// 2026-11-10: min-sum decodes the −19 dB signal of the first and third
-/// slots, and the reports change).
+/// slots, and the reports change; re-pinned when the host preset took
+/// order 2 and the multi-symbol attempt, 2026-11-11: the host setups
+/// decode one more message of the crowded slot whole and with its start
+/// missing, the small setup is unchanged).
 const MULTI_GOLDEN: [u64; 4] = [
-    0x01ab_7391_4c2c_4554,
-    0x1c9a_802c_b96a_53d9,
+    0x124c_9ef1_f483_04ae,
+    0x4a29_5414_b397_263b,
     0x2de4_fda9_a565_b58c,
-    0x97d3_414c_6965_b4af,
+    0xcd54_0b3c_da94_34ea,
 ];
 const MULTI_COUNTS: [[usize; 6]; 4] = [
-    [8, 0, 8, 26, 26, 26],
-    [8, 0, 8, 28, 28, 28],
+    [8, 0, 8, 27, 26, 27],
+    [8, 0, 8, 29, 28, 29],
     [7, 0, 7, 26, 26, 25],
-    [8, 0, 8, 28, 28, 28],
+    [8, 0, 8, 29, 28, 29],
 ];
 
 #[test]

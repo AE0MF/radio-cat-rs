@@ -134,26 +134,28 @@ fn decodes_print_one_json_object_each() {
         }
     }
     // The two spellings of "off" agree, `small` is off already, `host` is
-    // OSD-1 at 10:21:31 and the second attempt on 10, byte for byte, and
-    // T2 at or below T is no second tier.
+    // OSD-1 at 10:21:31, the second attempt on 10, order 2 at 32:28 and
+    // the multi-symbol attempt at 3000:28, byte for byte (`osd=` leaves
+    // order 2 alone), T2 at or below T is no second tier, and fewer than
+    // two rows no order 2.
     for (plain, osd) in [
         ("host,osd=off", "host,osd=0:21"),
         ("small", "small,osd=0:255"),
         ("small", "small,osd=off"),
         ("host", "host,osd=10:21:31"),
-        ("host", "host,osd=10:21:31,retry=10"),
+        ("host", "host,osd=10:21:31,retry=10,osd2=32:28,msd=3000:28"),
         ("host", "host,lone=-17"),
         ("host,lone=off", "host,lone=-30"),
         ("host,osd=10:21", "host,osd=10:21:21"),
         ("host,osd=10:21", "host,osd=10:21:0"),
         ("small", "small,retry=10"),
-        ("host", "host,msd=off"),
+        ("host", "host,msd=3000:28"),
         ("small", "small,msd=off"),
         ("host,retry=0", "host,retry=0,msd=0:28"),
-        ("host", "host,msd=2147483647:28"),
-        ("host", "host,osd2=off"),
-        ("host", "host,osd2=0:28"),
-        ("host", "host,osd2=1:28"),
+        ("host,msd=off", "host,msd=2147483647:28"),
+        ("host,osd2=off", "host,osd2=0:28"),
+        ("host,osd2=off", "host,osd2=1:28"),
+        ("host", "host,osd2=32:28,msd=3000:28,osd=10:21:31"),
         ("small", "small,osd2=32:28"),
     ] {
         let a = decode_cmd(&path, &["--raw", "--config", plain]);

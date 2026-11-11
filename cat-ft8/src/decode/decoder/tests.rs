@@ -214,6 +214,16 @@ fn configuration_and_buffer_sizes_are_checked() {
             .with_candidates(75)
             .with_passes(1)
             .with_osd(None)
+            .with_multi_symbol(None)
+            .with_order2(None)
+    );
+    // Order 2 and the multi-symbol attempt in HOST only.
+    assert_eq!(
+        (DecodeConfig::HOST.order2, DecodeConfig::HOST.multi_symbol),
+        (
+            Some(Order2Config::new(32, 28)),
+            Some(MultiSymbolConfig::new(3_000, 28))
+        )
     );
     assert_eq!(DecodeConfig::HOST.candidates, 100);
     let h = DecodeConfig::HOST;
@@ -997,7 +1007,9 @@ fn summed(per: &[PassReport]) -> DecodeReport {
 
 #[test]
 fn one_pass_is_feed_and_decode_and_leaves_the_audio_alone() {
-    for config in [DecodeConfig::HOST.with_passes(1), DecodeConfig::SMALL] {
+    // Without the settings that run only with the audio (`decode` has
+    // none).
+    for config in [one_pass_from_the_spectrogram(), DecodeConfig::SMALL] {
         for skip in [0, 12_000] {
             let mut slot = busy_slot(4);
             slot[..skip].fill(0.0);
@@ -1558,7 +1570,18 @@ fn further_passes_after_a_pass_fed_as_i16_blocks_match_decode_passes() {
         for block in pcm[skip..].chunks(1_000) {
             dec.feed_i16(block);
         }
-        dec.decode(&mut scratch, &mut list);
+        // Its candidates with the audio, as the passes decode them (order 2
+        // and the multi-symbol attempt run only with it).
+        let kept = dec.find_candidates().kept;
+        let mut crc = 0;
+        for i in 0..kept {
+            let r = dec
+                .decode_candidate_with_audio(i, &mut scratch, &audio, skip, |_| {})
+                .unwrap();
+            list.push(i, &r).unwrap();
+            crc += usize::from(scratch.earlier_crc_failures());
+        }
+        list.count_earlier_crc_failures(crc);
         // The residual buffer: slot sample 0 on, the skipped part unread.
         let mut residual = audio.clone();
         let report = dec.decode_further_passes(&mut residual, skip, &mut scratch, &mut list);
@@ -2384,12 +2407,19 @@ fn lone_weak_slot(snr_db: f64, seed: u64) -> Vec<f32> {
     s
 }
 
-/// One pass with the multi-symbol attempt at `min_score`, OSD-1's second
-/// tier on it to 28 bits.
-fn with_multi_symbol(min_score: i32) -> DecodeConfig {
+/// `HOST` in one pass without the settings that run only with the audio:
+/// no order 2 and no multi-symbol attempt.
+fn one_pass_from_the_spectrogram() -> DecodeConfig {
     DecodeConfig::HOST
         .with_passes(1)
-        .with_multi_symbol(Some(MultiSymbolConfig::new(min_score, 28)))
+        .with_order2(None)
+        .with_multi_symbol(None)
+}
+
+/// [`one_pass_from_the_spectrogram`] with the multi-symbol attempt at
+/// `min_score`, OSD-1's second tier on it to 28 bits.
+fn with_multi_symbol(min_score: i32) -> DecodeConfig {
+    one_pass_from_the_spectrogram().with_multi_symbol(Some(MultiSymbolConfig::new(min_score, 28)))
 }
 
 /// A seeded −20 dB signal neither of the first two attempts decodes; the
@@ -2400,7 +2430,7 @@ fn with_multi_symbol(min_score: i32) -> DecodeConfig {
 #[test]
 fn the_multi_symbol_attempt_recovers_what_both_attempts_missed() {
     let s = lone_weak_slot(-20.0, 102);
-    let (off, ..) = passes(&s, 0, DecodeConfig::HOST.with_passes(1));
+    let (off, ..) = passes(&s, 0, one_pass_from_the_spectrogram());
     assert!(off.is_empty());
     let (on, report, ..) = passes(&s, 0, with_multi_symbol(3_000));
     assert_eq!(on.len(), 1);
@@ -2465,9 +2495,8 @@ fn the_multi_symbol_attempt_takes_its_own_second_tier() {
     let (on, ..) = passes(&s, 0, with_multi_symbol(3_000));
     assert_eq!(on.len(), 1);
     assert!(on[0].tier2() && on[0].hard_errors == 27, "{:?}", on[0]);
-    let lower = DecodeConfig::HOST
-        .with_passes(1)
-        .with_multi_symbol(Some(MultiSymbolConfig::new(3_000, 26)));
+    let lower =
+        one_pass_from_the_spectrogram().with_multi_symbol(Some(MultiSymbolConfig::new(3_000, 26)));
     let (off, ..) = passes(&s, 0, lower);
     assert!(off.is_empty(), "{off:?}");
 }
@@ -2481,7 +2510,7 @@ fn the_multi_symbol_attempt_takes_its_own_second_tier() {
 fn the_earlier_attempts_are_untouched_and_the_multi_symbol_stages_follow() {
     const MIN_SCORE: i32 = 2_000;
     let osd = OsdConfig::new(6, 21).with_tier2(31);
-    let base = DecodeConfig::HOST.with_passes(1).with_osd(Some(osd));
+    let base = one_pass_from_the_spectrogram().with_osd(Some(osd));
     let on = base.with_multi_symbol(Some(MultiSymbolConfig::new(MIN_SCORE, 28)));
     let mut ran = 0;
     for seed in [7, 33] {
@@ -2538,7 +2567,7 @@ fn every_attempts_crc_failure_is_counted() {
     add_signal(&mut s, &symbols, 1_234.5, 0.1, amplitude_for(-8.0));
     add_noise(&mut s, NOISE_RMS, 3);
     for (config, earlier) in [
-        (DecodeConfig::HOST.with_passes(1), 1),
+        (one_pass_from_the_spectrogram(), 1),
         (with_multi_symbol(0), 2),
     ] {
         let mut b = Bufs::new(Band::DEFAULT);
@@ -2567,7 +2596,7 @@ fn every_attempts_crc_failure_is_counted() {
 /// fewer than two rows, nor without the audio (`decode`).
 #[test]
 fn order_2_on_the_second_attempt_recovers_what_order_1_missed() {
-    let base = DecodeConfig::HOST.with_passes(1);
+    let base = one_pass_from_the_spectrogram();
     let order2 = |rows: u8, tier2: u8| base.with_order2(Some(Order2Config::new(rows, tier2)));
     for (seed, distance, tier2) in [(103, 18, false), (102, 27, true)] {
         let s = lone_weak_slot(-19.5, seed);

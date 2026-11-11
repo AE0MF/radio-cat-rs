@@ -109,8 +109,10 @@
 //! usage on standard output and exits with 0). `--config host` (the
 //! default) is `decode::DecodeConfig::HOST` over 100–3100 Hz with 128
 //! decodes (three passes, OSD-1 at 10:21 with a second tier to 31 bits,
-//! the second attempt on 10 candidates, pass 2 skipped after a single
-//! pass-1 decode to subtract below −17 dB); `--config small` is `SMALL`
+//! the second attempt on 10 candidates with order 2 over 32 rows to 28
+//! bits, the multi-symbol attempt from a sync score of 3 000 to 28 bits,
+//! pass 2 skipped after a single pass-1 decode to subtract below
+//! −17 dB); `--config small` is `SMALL`
 //! over 200–2900 Hz with 64 decodes (one pass, no OSD-1, the second
 //! attempt on 10 candidates).
 //! `,passes=N` (1–3) sets the configuration's pass count: after each pass
@@ -124,7 +126,7 @@
 //! `decode::DecodeConfig::with_order2` with `decode::Order2Config::new(L,
 //! T2)` (order 2 in the second attempt's OSD over pairs of the L least
 //! reliable basis rows, its codewords' second tier up to T2 bits, where
-//! OSD runs; off in both configurations) and `,osd2=off` turns it off;
+//! OSD runs; 32:28 in `host`) and `,osd2=off` turns it off;
 //! `,retry=N` sets
 //! `decode::DecodeConfig::with_retry` (a second attempt on those of each
 //! pass's first N candidates that the first attempt fails on; 0 turns it
@@ -132,7 +134,8 @@
 //! `decode::MultiSymbolConfig::new(S, T2)` (a third attempt, by
 //! multi-symbol detection from the audio, on those the second attempt
 //! fails on whose sync score is at least S, its OSD-1's second tier up to
-//! T2 bits; off in both configurations) and `,msd=off` turns it off;
+//! T2 bits; 3000:28 in `host`, off in `small`) and `,msd=off` turns it
+//! off;
 //! `,lone=X` sets
 //! `decode::DecodeConfig::with_lone_decode_min_snr` (pass 2 after a
 //! single pass-1 decode to subtract runs only if its SNR is at least X dB;

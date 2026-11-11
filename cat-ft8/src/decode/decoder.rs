@@ -214,16 +214,20 @@ pub struct DecodeConfig {
     /// fails on (see [`MultiSymbolConfig`]). **Only where the candidate
     /// decode has the slot's audio** (the passes and
     /// [`Decoder::decode_candidate_with_audio`]); [`Decoder::decode`] and
-    /// [`Decoder::decode_candidate`] never run it. `None` (both presets)
-    /// turns it off, and the output is then as without it.
+    /// [`Decoder::decode_candidate`] never run it.
+    /// `MultiSymbolConfig::new(3_000, 28)` in [`DecodeConfig::HOST`],
+    /// `None` in [`DecodeConfig::SMALL`]; `None` turns it off, and the
+    /// output is then as without it.
     pub multi_symbol: Option<MultiSymbolConfig>,
     /// Order 2 in the second attempt's OSD, where OSD runs on the
     /// candidate ([`DecodeConfig::osd`]; see [`Order2Config`]). **Only
     /// where the candidate decode has the slot's audio**, as for
     /// [`DecodeConfig::multi_symbol`]: the passes and
     /// [`Decoder::decode_candidate_with_audio`]; [`Decoder::decode`] and
-    /// [`Decoder::decode_candidate`] run OSD-1 alone. `None` (both
-    /// presets) turns it off, and the output is then as without it.
+    /// [`Decoder::decode_candidate`] run OSD-1 alone.
+    /// `Order2Config::new(32, 28)` in [`DecodeConfig::HOST`], `None` in
+    /// [`DecodeConfig::SMALL`] (which has no OSD); `None` turns it off,
+    /// and the output is then as without it.
     pub order2: Option<Order2Config>,
 }
 
@@ -425,6 +429,22 @@ impl DecodeConfig {
     /// all of the second tier: 95% upper bound 4.6 × 10⁻⁶ per slot,
     /// against a budget of 1 × 10⁻⁵ (ADR 0024, amendment of 2026-11-10).
     ///
+    /// Where the candidate decode has the slot's audio (the passes, so
+    /// not [`Decoder::decode`]), the second attempt's OSD also tries
+    /// order 2 over pairs of the 32 least reliable basis rows, its second
+    /// tier up to 28 bits ([`Order2Config::new(32, 28)`](Order2Config::new)),
+    /// and a third attempt by multi-symbol detection runs on those of the
+    /// 10 that the second attempt fails on whose sync score is at least
+    /// 3 000, its OSD-1's second tier up to 28 bits
+    /// ([`MultiSymbolConfig::new(3_000, 28)`](MultiSymbolConfig::new)).
+    /// `with_order2(None)` and `with_multi_symbol(None)` turn them off,
+    /// and with both off the passes are as before them. The limit of 28
+    /// bits and the minimum score were chosen on test data (weak and
+    /// spread signals); on 6.9 million test empty slots the counted false
+    /// decodes of every later attempt's OSD keep the 95% upper bound of
+    /// the rate at 6.75 × 10⁻⁶ per slot, against the budget of 1 × 10⁻⁵.
+    /// Provisional until measured on independent data.
+    ///
     /// Pass 2 is skipped when pass 1 leaves a single decode to subtract,
     /// below −17 dB ([`DecodeConfig::lone_decode_min_snr`]):
     /// `with_lone_decode_min_snr(None)` always runs it.
@@ -441,15 +461,17 @@ impl DecodeConfig {
         lone_decode_min_snr: Some(-17.0),
         osd: Some(OsdConfig::new(10, 21).with_tier2(31)),
         retry: 10,
-        multi_symbol: None,
-        order2: None,
+        multi_symbol: Some(MultiSymbolConfig::new(3_000, 28)),
+        order2: Some(Order2Config::new(32, 28)),
     };
 
     /// Small targets: normalised min-sum, which costs about a third as
     /// much per round as sum-product, 75 candidates, one pass (a small
     /// target cannot hold the slot's residual) and no OSD-1 (not gated for
     /// it); otherwise as [`DecodeConfig::HOST`], the second attempt
-    /// included (belief propagation only).
+    /// included (belief propagation only), but without order 2 or the
+    /// multi-symbol attempt (a small target decodes from the spectrogram;
+    /// it has no slot audio to give the candidates).
     ///
     /// Fewer candidates trim the cost further for a small target's budget.
     /// Validated up to 40 signals per slot; for busier bands raise it with
@@ -460,6 +482,8 @@ impl DecodeConfig {
         candidates: 75,
         passes: 1,
         osd: None,
+        multi_symbol: None,
+        order2: None,
         ..DecodeConfig::HOST
     };
 

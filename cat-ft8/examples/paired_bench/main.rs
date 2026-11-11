@@ -103,10 +103,12 @@
 //! on; earlier `host` records are OSD-1 off (`host,osd=off` now).
 //! `osd2=L:T2` adds order 2 in the second attempt's OSD over pairs of the
 //! L least reliable basis rows, its codewords' second tier up to T2 bits
-//! (where OSD runs), and `osd2=off` removes it (off in `host` and `small`).
+//! (where OSD runs), and `osd2=off` removes it (`host` has 32:28 from the
+//! commit that set it, `small` none).
 //! `msd=S:T2` adds the multi-symbol attempt on those the second attempt
 //! fails on whose sync score is at least S, its OSD-1's second tier up to
-//! T2 bits, and `msd=off` removes it (off in `host` and `small`). A
+//! T2 bits, and `msd=off` removes it (`host` has 3000:28 from the commit
+//! that set it, `small` none). A
 //! one-pass `run` decodes each candidate with the slot's audio, as the
 //! passes do.
 //! `lone=X` runs pass 2 after a single pass-1 decode to subtract only if
