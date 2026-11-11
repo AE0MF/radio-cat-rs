@@ -41,8 +41,10 @@
 use super::fft::twiddle;
 use super::frontend::{classify, within_limit, HOP, ROW_ORIGIN};
 use super::math::{atan2_turns, floor_small};
+use super::soft::fill_and_scale;
 use super::sync::NOMINAL_START_ROW;
 use super::tables::TWIDDLE_TURN;
+use crate::ldpc::N;
 use crate::symbols::{COSTAS, COSTAS_POSITIONS};
 use crate::{NOMINAL_START_S, SAMPLES_PER_SYMBOL, SAMPLE_RATE, SYMBOL_COUNT, TONE_SPACING_HZ};
 
@@ -313,6 +315,71 @@ pub(crate) fn tone_values(
         }
     }
     erased
+}
+
+/// Soft bits from `cells` ([`tone_values`], `erased` its erasures) over
+/// blocks of three symbols, scaled so that the mean magnitude over the bits
+/// not erased is `target`; an erased symbol's bits are exactly 0.
+///
+/// Each data symbol is the middle of a block with its neighbours (data,
+/// or a Costas symbol's known tone; an erased neighbour adds nothing). Its
+/// tone t's metric is the largest power |L − X_t + R|² over the
+/// neighbours' tones L and R (the middle symbol's sign turned, as the
+/// signal advances half a turn a symbol at the centre): the block's
+/// coherent sum for the likeliest tones beside t. Each bit's value is then
+/// the largest metric among the tones whose Gray-coded bit is 0 minus the
+/// largest among those whose bit is 1, as for the spectrogram's soft bits.
+pub(crate) fn soft_bits(cells: &Cells, erased: u128, target: f32, llr: &mut [f32; N]) {
+    let is_erased = |k: usize| erased >> k & 1 == 1;
+    // A neighbour's values of the tones it may hold, in tone order, and
+    // their count (an erased neighbour gives one zero).
+    let held = |k: usize| -> ([[f32; 2]; 8], usize) {
+        let mut v = [[0.0f32; 2]; 8];
+        let mut n = 0;
+        if !is_erased(k) {
+            for (t, &c) in cells[k].iter().enumerate() {
+                if TONES[k] >> t & 1 == 1 {
+                    v[n] = c;
+                    n += 1;
+                }
+            }
+        }
+        (v, n.max(1))
+    };
+    fill_and_scale(target, llr, |k, metric| {
+        if is_erased(k) {
+            return false;
+        }
+        // Data symbols lie inside the frame, so both neighbours exist.
+        let (left, n_left) = held(k - 1);
+        let (right, n_right) = held(k + 1);
+        // The right neighbour's values as eight lanes, a short list padded
+        // with its first entry (a repeat leaves the largest power as it
+        // is: the maximum is exact in any order).
+        let (mut rr, mut ri) = ([0.0f32; 8], [0.0f32; 8]);
+        for c in 0..8 {
+            let r = right[if c < n_right { c } else { 0 }];
+            rr[c] = r[0];
+            ri[c] = r[1];
+        }
+        for (m, x) in metric.iter_mut().zip(cells[k].iter()) {
+            let mut best = [0.0f32; 8];
+            for l in &left[..n_left] {
+                let (pr, pi) = (l[0] - x[0], l[1] - x[1]);
+                for c in 0..8 {
+                    let (sr, si) = (pr + rr[c], pi + ri[c]);
+                    let p = sr * sr + si * si;
+                    best[c] = if p > best[c] { p } else { best[c] };
+                }
+            }
+            let mut b = 0.0f32;
+            for &v in best.iter() {
+                b = if v > b { v } else { b };
+            }
+            *m = b;
+        }
+        true
+    });
 }
 
 /// Symbol 0's first slot sample for a candidate at `start_row`, refined

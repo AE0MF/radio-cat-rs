@@ -104,7 +104,8 @@ pub fn soft_bits(
 /// highest value among tones whose Gray-coded bit is 0 minus the highest
 /// among tones whose bit is 1; then all are scaled so the mean magnitude
 /// over bits not erased is `target`. Returns the number of erased symbols.
-fn fill_and_scale(
+/// (Also the tail of the multi-symbol detection's soft bits.)
+pub(crate) fn fill_and_scale(
     target: f32,
     llr: &mut [f32; N],
     mut fill: impl FnMut(usize, &mut [f32; 8]) -> bool,

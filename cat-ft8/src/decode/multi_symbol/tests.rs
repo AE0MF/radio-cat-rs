@@ -21,7 +21,7 @@ use std::vec::Vec;
 use super::*;
 use crate::decode::frontend::INPUT_LIMIT;
 use crate::decode::sync::{dt_of, ROW_SECONDS};
-use crate::decode::testutil::{add_noise, add_signal, empty_slot, symbols_of};
+use crate::decode::testutil::{add_noise, add_signal, empty_slot, symbols_of, Noise};
 use crate::symbols::{data_index, DATA_SYMBOLS};
 
 const TAU: f64 = 2.0 * core::f64::consts::PI;
@@ -304,4 +304,116 @@ fn nothing_to_measure_leaves_the_values() {
     let erased = tone_values(&vec![0.0; 100], 0, T0, F0, &mut cells);
     assert_eq!(erased.count_ones() as usize, SYMBOL_COUNT);
     assert!(cells.iter().flatten().all(|&c| c == [0.0, 0.0]));
+}
+
+/// Bit `i`'s value as the codeword of `symbols` holds it.
+fn codeword_bit(symbols: &[u8; SYMBOL_COUNT], i: usize) -> bool {
+    let k = (0..SYMBOL_COUNT)
+        .find(|&k| data_index(k) == Some(i / 3))
+        .unwrap();
+    let value = crate::symbols::GRAY_UNMAP[usize::from(symbols[k])];
+    (value >> (2 - i % 3)) & 1 == 1
+}
+
+#[test]
+fn a_clean_signals_soft_bits_are_its_codeword() {
+    let (slot, symbols) = slot_with("K1ABC W9XYZ RR73", F0);
+    let mut cells = cells();
+    let erased = tone_values(&slot, 0, T0, F0, &mut cells);
+    correct_frequency(&mut cells, erased);
+    let mut llr = [0.0f32; N];
+    soft_bits(&cells, erased, 4.0, &mut llr);
+    for (i, &l) in llr.iter().enumerate() {
+        assert_eq!(l < 0.0, codeword_bit(&symbols, i), "bit {i}");
+    }
+    let mean = llr.iter().map(|l| l.abs()).sum::<f32>() / N as f32;
+    assert!((mean - 4.0).abs() < 1e-4, "{mean}");
+}
+
+/// The soft bits written out: every block hypothesis of every data
+/// symbol, the same products and sums in the same order.
+fn soft_bits_by_hypothesis(cells: &Cells, erased: u128, target: f32) -> [f32; N] {
+    let held = |k: usize| -> Vec<[f32; 2]> {
+        let mut v: Vec<[f32; 2]> = (0..8)
+            .filter(|&t| erased >> k & 1 == 0 && TONES[k] >> t & 1 == 1)
+            .map(|t| cells[k][t])
+            .collect();
+        if v.is_empty() {
+            v.push([0.0, 0.0]);
+        }
+        v
+    };
+    let mut llr = [0.0f32; N];
+    let (mut sum, mut live) = (0.0f32, 0usize);
+    for (k, row) in cells.iter().enumerate() {
+        let Some(d) = data_index(k) else { continue };
+        if erased >> k & 1 == 1 {
+            continue;
+        }
+        live += 3;
+        let mut metric = [0.0f32; 8];
+        for (t, m) in metric.iter_mut().enumerate() {
+            let x = row[t];
+            for l in held(k - 1) {
+                for r in held(k + 1) {
+                    let (sr, si) = ((l[0] - x[0]) + r[0], (l[1] - x[1]) + r[1]);
+                    *m = m.max(sr * sr + si * si);
+                }
+            }
+        }
+        for (j, bit) in llr[3 * d..3 * d + 3].iter_mut().enumerate() {
+            let one = |t: usize| (crate::symbols::GRAY_UNMAP[t] >> (2 - j)) & 1 == 1;
+            let top = |want: bool| {
+                (0..8)
+                    .filter(|&t| one(t) == want)
+                    .map(|t| metric[t])
+                    .fold(f32::MIN, f32::max)
+            };
+            *bit = top(false) - top(true);
+            sum += bit.abs();
+        }
+    }
+    let scale = target * live as f32 / sum;
+    llr.map(|x| x * scale)
+}
+
+#[test]
+fn soft_bits_take_every_block_hypothesis() {
+    let mut r = Noise(5);
+    for trial in 0..20 {
+        let mut cells = cells();
+        for c in cells.iter_mut().flatten() {
+            *c = [r.gauss() as f32, r.gauss() as f32];
+        }
+        // Erasures at the ends, and in the middle of a data run.
+        let mut erased = 0u128;
+        for k in 0..SYMBOL_COUNT {
+            let edge = k < trial % 9 || k + trial % 7 >= SYMBOL_COUNT;
+            if edge || (trial % 3 == 0 && (20..23).contains(&k)) {
+                erased |= 1 << k;
+                cells[k] = [[0.0; 2]; 8];
+            }
+        }
+        let mut llr = [1.0f32; N];
+        soft_bits(&cells, erased, 3.0, &mut llr);
+        let want = soft_bits_by_hypothesis(&cells, erased, 3.0);
+        assert_eq!(
+            llr.map(f32::to_bits),
+            want.map(f32::to_bits),
+            "trial {trial}"
+        );
+        // Erased symbols' bits are 0; the others' mean magnitude is the
+        // target.
+        let mut live = Vec::new();
+        for k in 0..SYMBOL_COUNT {
+            let Some(d) = data_index(k) else { continue };
+            if erased >> k & 1 == 1 {
+                assert_eq!(llr[3 * d..3 * d + 3], [0.0; 3], "trial {trial}");
+            } else {
+                live.extend_from_slice(&llr[3 * d..3 * d + 3]);
+            }
+        }
+        let mean = live.iter().map(|l| l.abs()).sum::<f32>() / live.len() as f32;
+        assert!((mean - 3.0).abs() < 1e-4, "trial {trial}: {mean}");
+    }
 }
