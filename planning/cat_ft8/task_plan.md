@@ -3422,8 +3422,8 @@ N1 does is unchanged up to the point where N1 gives up on a candidate.
 
 ### Development results of the fixed change (x86-64)
 
-The development prototype (not published) implements the fixed change;
-its decodes are what C must reproduce at the freeze. Called D below.
+A development prototype, kept off this branch, implements the fixed
+change; its decodes are what C must reproduce at the freeze. Called D below.
 
 | Data | B | D | Reference (depth 3) |
 |---|---|---|---|
@@ -3507,7 +3507,7 @@ the A76 development timing on `main` under C1's rules. If the
 recomputed bound exceeds 1 × 10⁻⁵ or C1 fails on `main`, the round
 stops with no acceptance data made and the next step is the
 maintainer's. The freeze re-checks every acceptance name unused, on
-this host and on the A76 host.
+both the x86-64 and the Cortex-A76 test machines.
 
 **Off-air first.** The freeze cannot happen until both new off-air
 sessions (below) exist: recorded by the maintainer, hashed, run through
@@ -3554,7 +3554,12 @@ set needs a new plan).
   standing rule (R1), which claims no gain there.
 
 Configurations `host`, `host,passes=1`, `small`; B and C. Recorded as
-in N1, plus the new attempt's and OSD-2's runs and decodes per slot.
+in N1, plus the new attempt's and OSD-2's runs and decodes per slot. The
+bench records carry them as `msd_attempts` and `osd2_runs` and, per
+decode, `msd` and `osd2` (each written only when set); the empty-slot
+counts for F2 and for the freeze's bound are made in tree with
+`paired_bench osdlater` and `osdlater sum`, which count N1's and N2's
+stages together as the development count did.
 
 ### Criteria (C against B; applied mechanically)
 
