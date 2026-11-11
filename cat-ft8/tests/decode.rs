@@ -813,7 +813,7 @@ fn passes_by_hand_on_threads_match_decode_passes() {
                     search[2] += sync.dropped;
                     let kept = sync.kept;
                     let d = &dec;
-                    let mut results: Vec<(usize, CandidateResult, bool)> =
+                    let mut results: Vec<(usize, CandidateResult, usize)> =
                         std::thread::scope(|s| {
                             let hs: Vec<_> = (0..threads)
                                 .map(|t| {
@@ -825,7 +825,7 @@ fn passes_by_hand_on_threads_match_decode_passes() {
                                             .map(|i| {
                                                 let r =
                                                     d.decode_candidate(i, &mut scratch).unwrap();
-                                                (i, r, scratch.first_attempt_crc_failed())
+                                                (i, r, usize::from(scratch.earlier_crc_failures()))
                                             })
                                             .collect::<Vec<_>>()
                                     })
@@ -834,14 +834,14 @@ fn passes_by_hand_on_threads_match_decode_passes() {
                             hs.into_iter().flat_map(|h| h.join().unwrap()).collect()
                         });
                     results.sort_by_key(|r| r.0);
-                    let crc = results.iter().filter(|r| r.2).count();
+                    let crc: usize = results.iter().map(|r| r.2).sum();
                     let ordered: Vec<CandidateResult> = results.into_iter().map(|r| r.1).collect();
                     listed.extend(ordered.iter().filter_map(|r| match r {
                         Ok(d) if d.tier2() => Some((pass, d.payload.bits())),
                         _ => None,
                     }));
                     list.merge(&ordered).unwrap();
-                    list.count_first_attempt_crc_failures(crc);
+                    list.count_earlier_crc_failures(crc);
                     let now = list.finish_payloads();
                     confirmed.extend(
                         tiers

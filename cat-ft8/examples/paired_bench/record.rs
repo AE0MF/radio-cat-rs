@@ -602,7 +602,7 @@ pub fn decode_input(samples: &[f32], skip: usize, sent: &[Sent], setup: &Setup) 
                 failed.push((i, f));
             }
             list.push(i, &r).unwrap();
-            list.count_first_attempt_crc_failures(usize::from(scratch.first_attempt_crc_failed()));
+            list.count_earlier_crc_failures(usize::from(scratch.earlier_crc_failures()));
         }
     }
     let rep = dec.report(&list);

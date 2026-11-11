@@ -1822,40 +1822,36 @@ fn llr_with_flips(message: &str, flips: usize) -> [f32; N] {
     llr
 }
 
-/// The two tiers: the first attempt accepts the first tier only; the
-/// second attempt also the second, for a plain standard message only, and
-/// nothing beyond it.
+/// The two tiers: the first up to its limit for any message; the second
+/// beyond it, for a plain standard message only, up to its own limit (at
+/// or below the first's, as on the first attempt: none), and nothing
+/// beyond.
 #[test]
-fn osd_accepts_the_second_tier_on_the_second_attempt_only() {
-    let cfg = OsdConfig::new(10, 21).with_tier2(31);
+fn osd_accepts_the_second_tier_for_plain_standard_messages_only() {
     let mut scratch = Box::new(OsdScratch::new());
-    let mut run = |message: &str, flips: usize, cfg: OsdConfig, second: bool| {
-        osd_decode(
-            &llr_with_flips(message, flips),
-            &mut scratch,
-            30,
-            cfg,
-            second,
-        )
-        .map(|d| (d.hard_errors, d.tier2))
+    let mut run = |message: &str, flips: usize, tier2: u8| {
+        osd_decode(&llr_with_flips(message, flips), &mut scratch, 30, 21, tier2)
+            .map(|d| (d.hard_errors, d.tier2))
     };
-    for second in [false, true] {
-        assert_eq!(run("CQ K1ABC FN42", 21, cfg, second), Some((21, false)));
+    for tier2 in [21, 31] {
+        assert_eq!(run("CQ K1ABC FN42", 21, tier2), Some((21, false)));
     }
-    assert_eq!(run("CQ K1ABC FN42", 22, cfg, false), None);
-    assert_eq!(run("CQ K1ABC FN42", 22, cfg, true), Some((22, true)));
-    assert_eq!(run("K1ABC W9XYZ -11", 31, cfg, true), Some((31, true)));
-    assert_eq!(run("K1ABC W9XYZ -11", 32, cfg, true), None);
-    // No second tier as `new` sets it.
-    assert_eq!(run("CQ K1ABC FN42", 22, OsdConfig::new(10, 21), true), None);
+    assert_eq!(run("CQ K1ABC FN42", 22, 21), None);
+    assert_eq!(run("CQ K1ABC FN42", 22, 31), Some((22, true)));
+    assert_eq!(run("K1ABC W9XYZ -11", 31, 31), Some((31, true)));
+    assert_eq!(run("K1ABC W9XYZ -11", 32, 31), None);
+    assert_eq!(run("K1ABC W9XYZ -11", 28, 28), Some((28, true)));
+    assert_eq!(run("K1ABC W9XYZ -11", 29, 28), None);
+    // No second tier at or below the first's limit.
+    assert_eq!(run("CQ K1ABC FN42", 22, 0), None);
     // Hashed or suffixed calls, or another type, only in the first tier.
     for message in [
         "<PJ4/K1ABC> W9XYZ -11",
         "K1ABC/R W9XYZ FN42",
         "TNX BOB 73 GL",
     ] {
-        assert_eq!(run(message, 21, cfg, true), Some((21, false)), "{message}");
-        assert_eq!(run(message, 25, cfg, true), None, "{message}");
+        assert_eq!(run(message, 21, 31), Some((21, false)), "{message}");
+        assert_eq!(run(message, 25, 31), None, "{message}");
     }
 }
 
@@ -2329,14 +2325,18 @@ fn the_counts_take_in_both_attempts() {
         for i in 0..kept {
             let first = first_only.decode_candidate(i, &mut scratch).unwrap();
             let rounds = scratch.last_rounds();
-            assert!(!scratch.first_attempt_crc_failed());
+            assert_eq!(scratch.earlier_crc_failures(), 0);
             let mut second = false;
             let got = both
                 .decode_candidate_staged(i, &mut scratch, |st| second |= st == Stage::SecondAttempt)
                 .unwrap();
             assert_eq!(second, first.is_err(), "candidate {i}");
             let crc = first == Err(BpFailure::Crc);
-            assert_eq!(scratch.first_attempt_crc_failed(), crc, "candidate {i}");
+            assert_eq!(
+                scratch.earlier_crc_failures(),
+                u8::from(crc),
+                "candidate {i}"
+            );
             crc_first += usize::from(crc);
             if !second {
                 assert_eq!(scratch.last_rounds(), rounds, "candidate {i}");

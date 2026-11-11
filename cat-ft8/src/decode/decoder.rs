@@ -208,7 +208,7 @@ pub struct DecodeConfig {
 
 /// Ordered-statistics decoding of order 1 (OSD-1) after belief propagation
 /// fails, for [`DecodeConfig::osd`]. On in [`DecodeConfig::HOST`] as
-/// `OsdConfig::new(10, 21)`, the setting gated on fresh blocks (ADR 0024,
+/// `OsdConfig::new(10, 21)`, the setting validated on fresh blocks (ADR 0024,
 /// "Ordered-statistics decoding"), with a second tier up to 31 bits
 /// (`with_tier2(31)`, below; amendment of 2026-11-10); off in
 /// [`DecodeConfig::SMALL`]. Other
@@ -695,36 +695,45 @@ pub struct CandidateScratch {
     llr: [f32; N],
     work: Work,
     /// The SNR estimate's histogram; once a candidate is over, its first
-    /// entry holds the candidate's [`FirstAttempt`] for the counts. Shared
+    /// entry holds the candidate's [`Earlier`] attempts for the counts. Shared
     /// in time: the estimate is the candidate's last use of it and the
     /// next one's clears it, so the counts need no memory of their own.
     hist: [u16; 256],
 }
 
-/// What the counts need of a candidate's first attempt once the second
-/// ([`DecodeConfig::retry`]) has reused its storage; none when no second
-/// attempt ran.
-#[derive(Clone, Copy)]
-struct FirstAttempt {
-    /// Belief propagation's rounds.
-    rounds: u8,
-    /// Whether belief propagation converged on a codeword whose CRC
-    /// failed (and OSD-1, where it ran, found no decode).
-    crc_failed: bool,
+/// A candidate's attempts, in the order they run: the first (soft bits
+/// from the logarithm of the tones' power) and the second
+/// ([`DecodeConfig::retry`]: their amplitude).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Attempt {
+    First,
+    Amplitude,
 }
 
-impl FirstAttempt {
+/// What the counts need of a candidate's attempts before its last, once
+/// the later ones have reused their storage; none when only the first
+/// ran.
+#[derive(Clone, Copy, Default)]
+struct Earlier {
+    /// Belief propagation's rounds, summed (at most 255).
+    rounds: u8,
+    /// The attempts whose belief propagation converged on a codeword whose
+    /// CRC failed (and whose OSD-1, where it ran, found no decode).
+    crc_failures: u8,
+}
+
+impl Earlier {
     /// As one histogram entry ([`CandidateScratch`]'s `hist[0]`): the
-    /// rounds in the low byte, the CRC failure above; 0 for none.
+    /// rounds in the low byte, the CRC failures above; 0 for none.
     fn to_entry(self) -> u16 {
-        u16::from(self.rounds) | u16::from(self.crc_failed) << 8
+        u16::from(self.rounds) | u16::from(self.crc_failures) << 8
     }
 
-    /// From [`FirstAttempt::to_entry`].
-    fn of_entry(e: u16) -> FirstAttempt {
-        FirstAttempt {
+    /// From [`Earlier::to_entry`].
+    fn of_entry(e: u16) -> Earlier {
+        Earlier {
             rounds: e as u8,
-            crc_failed: e >> 8 != 0,
+            crc_failures: (e >> 8) as u8,
         }
     }
 }
@@ -850,23 +859,24 @@ impl CandidateScratch {
     /// where the second ([`DecodeConfig::retry`]) ran, so up to twice
     /// [`DecodeConfig::max_rounds`].
     pub fn last_rounds(&self) -> u16 {
-        u16::from(self.first().rounds) + u16::from(self.work.bp_rounds())
+        u16::from(self.earlier().rounds) + u16::from(self.work.bp_rounds())
     }
 
-    /// Whether the last candidate decoded with this scratch had a second
-    /// attempt ([`DecodeConfig::retry`]) after a first whose belief
-    /// propagation converged on a codeword whose CRC failed: a CRC failure
-    /// its result does not show (that is the second attempt's). The
-    /// decoder's own passes count it in [`DecodeReport::crc_failed`]; a
-    /// caller that runs candidates and pushes their results itself adds
-    /// it with [`DecodeList::count_first_attempt_crc_failures`].
-    pub fn first_attempt_crc_failed(&self) -> bool {
-        self.first().crc_failed
+    /// How many of the last candidate's attempts before its last (with
+    /// [`DecodeConfig::retry`], the first) had belief propagation converge
+    /// on a codeword whose CRC failed: CRC failures its result does not
+    /// show (that is the last attempt's). The decoder's own passes count
+    /// them in [`DecodeReport::crc_failed`]; a caller that runs candidates
+    /// and pushes their results itself adds them with
+    /// [`DecodeList::count_earlier_crc_failures`].
+    pub fn earlier_crc_failures(&self) -> u8 {
+        self.earlier().crc_failures
     }
 
-    /// The last candidate's first attempt (`hist[0]` once it is over).
-    fn first(&self) -> FirstAttempt {
-        FirstAttempt::of_entry(self.hist[0])
+    /// The last candidate's attempts before its last (`hist[0]` once it is
+    /// over).
+    fn earlier(&self) -> Earlier {
+        Earlier::of_entry(self.hist[0])
     }
 }
 
@@ -1118,37 +1128,53 @@ impl<'a> Decoder<'a> {
         // loop rather than the steps written twice: the Cortex-M33 image's
         // code is the smaller for it.
         let target = self.config.llr_scale;
-        let mut second = false;
-        // The first attempt for the counts, as its histogram entry (0: no
-        // second attempt), kept here because the second attempt's storage
-        // replaces the first's, and stored once the candidate is over.
+        let mut attempt = Attempt::First;
+        // The attempts before the last for the counts, as their histogram
+        // entry (0: only the first ran), kept here because each attempt's
+        // storage replaces the one before, and stored once the candidate
+        // is over.
+        let mut earlier = Earlier::default();
         let mut first = 0u16;
         let decoded = loop {
-            soft_bits_by_metric(&self.spec, &c, frac_row, frac_bin, target, llr, second);
-            if !second {
+            let amplitude = attempt == Attempt::Amplitude;
+            soft_bits_by_metric(&self.spec, &c, frac_row, frac_bin, target, llr, amplitude);
+            if !amplitude {
                 done(Stage::SoftBits);
             }
             let bp = work.bp();
             let mut decoded = decode_soft(llr, self.config.rule, self.config.max_rounds, bp);
             let rounds = bp.rounds();
-            done(if second {
+            done(if amplitude {
                 Stage::SecondAttempt
             } else {
                 Stage::BeliefPropagation
             });
             if let (Err(failure), Some(cfg)) = (decoded, osd) {
-                decoded = osd_decode(llr, work.osd(), rounds, cfg, second).ok_or(failure);
+                // The second tier on the second attempt's soft bits only.
+                let tier2 = if amplitude {
+                    cfg.tier2_max_distance
+                } else {
+                    cfg.max_distance
+                };
+                decoded =
+                    osd_decode(llr, work.osd(), rounds, cfg.max_distance, tier2).ok_or(failure);
                 done(Stage::Osd);
             }
-            if decoded.is_ok() || second || index >= usize::from(self.config.retry) {
+            let next = match attempt {
+                Attempt::First => Some(Attempt::Amplitude),
+                Attempt::Amplitude => None,
+            };
+            let next = next.filter(|_| decoded.is_err() && index < usize::from(self.config.retry));
+            let Some(next) = next else {
                 break decoded;
-            }
-            first = FirstAttempt {
-                rounds,
-                crc_failed: matches!(decoded, Err(BpFailure::Crc)),
-            }
-            .to_entry();
-            second = true;
+            };
+            earlier = Earlier {
+                rounds: earlier.rounds.saturating_add(rounds),
+                crc_failures: earlier.crc_failures
+                    + u8::from(matches!(decoded, Err(BpFailure::Crc))),
+            };
+            first = earlier.to_entry();
+            attempt = next;
         };
         let result = decoded.map(|d| {
             let base = (self.spec.band().first_bin() + usize::from(c.base)) as f32 + frac_bin;
@@ -1186,7 +1212,7 @@ impl<'a> Decoder<'a> {
             if let Some(r) = self.decode_candidate(i, scratch) {
                 // In order by construction, so this cannot fail.
                 let _ = list.push(i, &r);
-                list.tally.first_crc_failed += usize::from(scratch.first_attempt_crc_failed());
+                list.tally.earlier_crc_failed += usize::from(scratch.earlier_crc_failures());
             }
         }
         self.report(list)
@@ -1284,8 +1310,8 @@ impl<'a> Decoder<'a> {
     /// The decoder and `list` must be as pass 1 left them: the slot fed
     /// (by any blocks, with [`Decoder::feed`], [`Decoder::feed_i16`] or
     /// [`Decoder::skip`]) and decoded into `list` with [`Decoder::decode`]
-    /// or the split API (adding its first attempts' CRC failures with
-    /// [`DecodeList::count_first_attempt_crc_failures`] for the same
+    /// or the split API (adding its earlier attempts' CRC failures with
+    /// [`DecodeList::count_earlier_crc_failures`] for the same
     /// counts), with no search or feed since. `audio` is the
     /// slot as pass 1 saw it, from slot sample 0, with `skip` as in
     /// [`Decoder::decode_passes`]; it is overwritten with the residual.
@@ -1499,7 +1525,7 @@ impl<'a> Decoder<'a> {
             if let Some(r) = r {
                 // In order by construction, so this cannot fail.
                 let _ = list.push(i, &r);
-                list.tally.first_crc_failed += usize::from(scratch.first_attempt_crc_failed());
+                list.tally.earlier_crc_failed += usize::from(scratch.earlier_crc_failures());
             }
         }
         let counts = list.tally().since(&before);
@@ -1529,7 +1555,7 @@ impl<'a> Decoder<'a> {
             decodes_truncated: c.truncated,
             duplicates: c.duplicates,
             all_zero_rejected: c.all_zero,
-            crc_failed: c.crc_failed + c.first_crc_failed,
+            crc_failed: c.crc_failed + c.earlier_crc_failed,
             last_attempt_crc_failed: c.crc_failed,
             not_converged: c.not_converged,
             rows_filled: self.spec.rows_filled(),
@@ -1542,25 +1568,49 @@ impl<'a> Decoder<'a> {
     }
 }
 
-/// OSD-1 on soft bits `llr` whose belief propagation failed, and its
-/// acceptance tests ([`OsdConfig`]), the second tier's on the second
-/// attempt's soft bits (`second`) only. Kept out of line: a rare path,
-/// whose frame then never adds to the candidate decode's.
+/// OSD-1 on soft bits `llr` whose belief propagation failed, and the
+/// tests its codeword must pass ([`OsdConfig`]): the first tier up to
+/// `max_distance` bits, the second (plain standard messages only) up to
+/// `tier2_max_distance` (at or below `max_distance`: none, as on the first
+/// attempt). Kept out of line: a rare path, whose frame then never adds to
+/// the candidate decode's.
 #[inline(never)]
 fn osd_decode(
     llr: &[f32; N],
     scratch: &mut OsdScratch,
     bp_rounds: u8,
-    cfg: OsdConfig,
-    second: bool,
+    max_distance: u8,
+    tier2_max_distance: u8,
 ) -> Option<BpDecode> {
     let best = osd::order1(llr, scratch);
-    let tier1 = best.distance <= u32::from(cfg.max_distance);
-    let tier2 = second && !tier1 && best.distance <= u32::from(cfg.tier2_max_distance);
-    if !(tier1 || tier2) || best.a91 == 0 || !crate::crc::check(best.a91) {
+    osd_accept(
+        best.a91,
+        best.distance,
+        bp_rounds,
+        max_distance,
+        tier2_max_distance,
+    )
+}
+
+/// The tests an OSD codeword (message part `a91`, `distance` bits from
+/// the hard decisions) must pass to be a decode: within the first tier
+/// (`max_distance`) any message, within the second (`tier2_max_distance`)
+/// a plain standard one; the message part not zero, its CRC holding, its
+/// payload unpacking with no call hashes.
+#[inline(always)]
+fn osd_accept(
+    a91: u128,
+    distance: u32,
+    bp_rounds: u8,
+    max_distance: u8,
+    tier2_max_distance: u8,
+) -> Option<BpDecode> {
+    let tier1 = distance <= u32::from(max_distance);
+    let tier2 = !tier1 && distance <= u32::from(tier2_max_distance);
+    if !(tier1 || tier2) || a91 == 0 || !crate::crc::check(a91) {
         return None;
     }
-    let payload = Payload::from_bits(best.a91 >> 14)?;
+    let payload = Payload::from_bits(a91 >> 14)?;
     unpack(&payload, &mut NoHashes).ok()?;
     if tier2 && !payload.is_plain_standard() {
         return None;
@@ -1568,7 +1618,7 @@ fn osd_decode(
     Some(BpDecode {
         payload,
         rounds: bp_rounds,
-        hard_errors: best.distance as u8,
+        hard_errors: distance as u8,
         tier2,
     })
 }
@@ -1746,9 +1796,9 @@ struct Tally {
     all_zero: usize,
     /// Results that are CRC failures.
     crc_failed: usize,
-    /// First attempts that failed so before a second ran
-    /// ([`CandidateScratch::first_attempt_crc_failed`]).
-    first_crc_failed: usize,
+    /// Earlier attempts that failed so before a later one ran
+    /// ([`CandidateScratch::earlier_crc_failures`]).
+    earlier_crc_failed: usize,
     not_converged: usize,
 }
 
@@ -1762,7 +1812,7 @@ impl Tally {
             earlier: self.earlier - before.earlier,
             all_zero: self.all_zero - before.all_zero,
             crc_failed: self.crc_failed - before.crc_failed,
-            first_crc_failed: self.first_crc_failed - before.first_crc_failed,
+            earlier_crc_failed: self.earlier_crc_failed - before.earlier_crc_failed,
             not_converged: self.not_converged - before.not_converged,
         }
     }
@@ -1825,15 +1875,15 @@ impl<'a> DecodeList<'a> {
         }
     }
 
-    /// Adds `n` CRC failures of candidates' first attempts to the counts
-    /// ([`DecodeReport::crc_failed`]): one for each candidate whose
-    /// [`CandidateScratch::first_attempt_crc_failed`] was set after it
-    /// ran. [`DecodeList::push`] sees only a candidate's result, which is
-    /// its second attempt's; the decoder's own [`Decoder::decode`] and
-    /// passes add these themselves, so only a caller that runs candidates
-    /// and pushes their results itself needs this.
-    pub fn count_first_attempt_crc_failures(&mut self, n: usize) {
-        self.tally.first_crc_failed += n;
+    /// Adds `n` CRC failures of candidates' earlier attempts to the counts
+    /// ([`DecodeReport::crc_failed`]): the sum of each candidate's
+    /// [`CandidateScratch::earlier_crc_failures`] after it ran.
+    /// [`DecodeList::push`] sees only a candidate's result, which is its
+    /// last attempt's; the decoder's own [`Decoder::decode`] and passes add
+    /// these themselves, so only a caller that runs candidates and pushes
+    /// their results itself needs this.
+    pub fn count_earlier_crc_failures(&mut self, n: usize) {
+        self.tally.earlier_crc_failed += n;
     }
 
     /// Decodes in the list.
