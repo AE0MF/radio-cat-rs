@@ -2733,3 +2733,33 @@ cite one, the text records what it held and what it measured.
   CI 19 of 19.
 - O34c (closing review): `divlooprows` fails when `Rows::row` is inlined
   (no call left to count); comment and reflow.
+
+## Session: 2026-11-10 (N1 accepted and merged; its docs)
+
+- N1 (the second attempt with amplitude soft bits on each pass's 10 best
+  failed candidates, OSD-1 in two tiers to 31 bits, tier-2 decodes
+  subtracted only once confirmed) passed every criterion in task_plan.md
+  on the data generated after the freeze, with the binaries the freeze
+  record pins. `feat/cat-ft8` fast-forwarded to 79ba424.
+- No new false decode and no loss in any set; empty slots 15 false
+  decodes in 6.9 M (host, bound 4.6 × 10⁻⁶ per slot against 1 × 10⁻⁵).
+  `spread-a1` main grid: host 436 → 597 of 900, small 413 → 486, the
+  reference 808; the bench's crowded, wide, fading +38, +266, +322;
+  sweep 50% −19.197 → −19.523 dB (host), −19.127 → −19.233 (small); the
+  800 WAV slots +54, +21, +3, all in the reference's output; off-air
+  (development recording) 72 → 86, 70 → 81, 67 → 73 of 109.
+- Cost: Cortex-A76 host crowded +1.34%, sparse +7.65%, one pass +0%,
+  small crowded +0%, sparse +5.03%; 6.587 ms per new decode against
+  15.703 for the old pass 3. Cortex-M33 instructions ×1.0036, flash
+  +1 444 / +1 516 B, RAM equal. `peak_bytes` equal; resident size
+  Cortex-A76 +0, x86-64 at most +8 KB. Cortex-A76 records equal
+  x86-64's; the M33's decodes equal x86-64's.
+- Docs: ADR 0024 amendment (2026-11-10) and dated notes in its earlier
+  text; findings.md "N1"; the Current Phase above; README, CLAUDE.md and
+  the crate docs where N1 made them stale.
+- `spread-a1` is now a standing spread set for later rounds that change
+  results (host and small; lost − gained ≤ 2·√(lost + gained), K not
+  lower than the merged head's by more than 0.03; new gains only on the
+  round's own fresh spread set).
+- Next: N2 (multi-symbol detection, OSD-2 on the least reliable basis
+  bits, more rounds on the second attempt), planned when reached.

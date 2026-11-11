@@ -23,8 +23,12 @@ optimisation passes (C). Phase 3 (single-pass changes that alter
 results, E0–E4) done. Phase 4 (subtraction and further passes): plan
 approved; S0 and S2 done (stopped at Checkpoint S2); S1 not needed (S2
 measured the sub-sample timing residue at −53 dB at worst); S3 next,
-not started. Sensitivity programme (2026-11-09): N1 frozen 2026-11-10
-(C = 84b03d9; nothing run on acceptance data yet), N2–N4 to follow.
+not started. Sensitivity programme (2026-11-09): N1 accepted 2026-11-10
+(C = 84b03d9; every criterion passed) and merged by fast-forward
+(79ba424); findings.md "N1", ADR 0024 amended 2026-11-10. `spread-a1`
+is now a standing spread set: every later round that changes results
+runs it (host and small) under the rule in N1's "On PASS". Next round:
+N2 (planned when reached), then N3 and N4.
 
 ## Hard constraints
 
@@ -2796,10 +2800,16 @@ later passes searched near the previous pass's decodes (b above); a
 pass-3 trigger or cap (a above); lane-split fixed-order accumulators in
 the fit and removal; the `i16` residual; a phase-rotator reference.
 
-## Sensitivity programme and its first round, N1 (planned 2026-11-09; development only so far)
+## Sensitivity programme and its first round, N1 (planned 2026-11-09; PASS and merged 2026-11-10)
 
 Named N1–N4 here so as not to be confused with Phase 4's steps S0–S3.
 N1 changes results; nothing in it has been run on acceptance data.
+
+Result (2026-11-10): every criterion below passed on the acceptance
+data; merged by fast-forward (79ba424). The numbers are in findings.md
+("A second soft-bit metric on failure and OSD-1 in two tiers", N1) and
+the ADR 0024 amendment of 2026-11-10. The text below is the plan as
+fixed.
 
 ### Why
 
