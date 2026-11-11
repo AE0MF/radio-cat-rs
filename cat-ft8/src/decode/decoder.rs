@@ -210,7 +210,8 @@ pub struct DecodeConfig {
 /// fails, for [`DecodeConfig::osd`]. On in [`DecodeConfig::HOST`] as
 /// `OsdConfig::new(10, 21)`, the setting gated on fresh blocks (ADR 0024,
 /// "Ordered-statistics decoding"), with a second tier up to 31 bits
-/// (`with_tier2(31)`, below); off in [`DecodeConfig::SMALL`]. Other
+/// (`with_tier2(31)`, below; amendment of 2026-11-10); off in
+/// [`DecodeConfig::SMALL`]. Other
 /// settings are not validated: its false-decode rate was counted at those
 /// settings only.
 ///
@@ -304,7 +305,10 @@ impl DecodeConfig {
     /// [`OsdConfig::new(10, 21)`](OsdConfig::new) the decoder is as before
     /// it. The limit of 31 is the largest at which the second tier's
     /// counted false decodes on 6.9 million development empty slots keep
-    /// the 95% upper bound of its rate at or below 5 × 10⁻⁶ per slot.
+    /// the 95% upper bound of its rate at or below 5 × 10⁻⁶ per slot. On
+    /// 6.9 million fresh empty slots this preset made 15 false decodes,
+    /// all of the second tier: 95% upper bound 4.6 × 10⁻⁶ per slot,
+    /// against a budget of 1 × 10⁻⁵ (ADR 0024, amendment of 2026-11-10).
     ///
     /// Pass 2 is skipped when pass 1 leaves a single decode to subtract,
     /// below −17 dB ([`DecodeConfig::lone_decode_min_snr`]):

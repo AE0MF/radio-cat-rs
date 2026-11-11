@@ -103,10 +103,12 @@ applications via git dependency:
   mapping and continuous-phase GFSK synthesis at 12 kHz, streamed into
   caller buffers; and a decoder (block-fed spectrogram, Costas sync
   search, sub-grid refinement, soft bits, belief propagation, CRC,
-  frequency, time offset and local-noise SNR; on hosts up to three passes,
-  each decoded signal subtracted before the next, and ordered-statistics
-  decoding of order 1 on each pass's best candidates that belief
-  propagation misses) with a `cat-ft8-decode`
+  frequency, time offset and local-noise SNR; a second attempt with soft
+  bits from the tones' amplitude on each pass's best candidates that fail,
+  for weak and fading, frequency-spread signals; on hosts up to three
+  passes, each decoded signal subtracted before the next, and
+  ordered-statistics decoding of order 1 on those candidates, with a
+  wider second tier for plain standard messages) with a `cat-ft8-decode`
   command that prints JSON lines. The core is `no_std`, allocation-free,
   dependency-free and `f32`-only, so it runs on microcontrollers as well
   as hosts. Output is bit-identical on every platform with IEEE-754

@@ -16,6 +16,10 @@
 //! "subtraction and further passes"): a block-fed spectrogram, the Costas
 //! sync search, soft bits, belief propagation and the CRC, behind the
 //! [`Decoder`] and [`DecodeList`] API (see the [`decoder`] module).
+//! Ordered-statistics decoding (amendment of 2026-11-01) and the second
+//! attempt with OSD-1's second tier (amendment of 2026-11-10) run on each
+//! pass's best candidates that belief propagation fails on
+//! ([`OsdConfig`], [`DecodeConfig::retry`]).
 //!
 //! [`subtract`] removes one decoded signal from a slot's audio, for
 //! decoding the residual again, and [`Decoder::decode_passes`] runs the

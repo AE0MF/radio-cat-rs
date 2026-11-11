@@ -18,8 +18,8 @@
 //!
 //! See `docs/adr/0024-cat-ft8.md`.
 //!
-//! This release is the encoder, message unpacking, and a single-pass
-//! decoder ([`decode`]; stages listed in its module docs).
+//! This release is the encoder, message unpacking, and a decoder of up to
+//! three passes ([`decode`]; stages listed in its module docs).
 //!
 //! | Stage | Module | Does |
 //! |-------|--------|------|
@@ -28,7 +28,7 @@
 //! | 3 | [`ldpc`] | (174,91) LDPC parity → 174-bit codeword |
 //! | 4 | [`symbols`] | Gray-coded 8-FSK tones and three 7×7 Costas arrays → 79 symbols |
 //! | 5 | [`waveform`] | continuous-phase GFSK (BT = 2) into a caller's `f32` buffer at 12 kHz |
-//! | – | [`decode`] | 12 kHz audio → spectrogram → sync candidates → soft bits → belief propagation → payloads, with frequency, time offset and SNR |
+//! | – | [`decode`] | 12 kHz audio → spectrogram → sync candidates → soft bits → belief propagation (and on the best failures OSD-1, then a second attempt from the tones' amplitude) → payloads, with frequency, time offset and SNR; further passes on the audio less the decodes |
 //!
 //! # `no_std` core
 //!
@@ -37,7 +37,8 @@
 //! no `f64`, and has no dependencies, so it runs on microcontrollers as
 //! well as hosts. All floating-point arithmetic is `f32` `+ − × ÷` and
 //! in-crate polynomial approximations (`log2`, `exp2`); the pulse shape,
-//! sine, FFT twiddles, window and level-to-power table are static tables.
+//! sine, FFT twiddles, window, level-to-power and level-to-amplitude
+//! tables are static tables.
 //! The `std` feature (default) adds WAV input and output (module `wav`),
 //! the `cat-ft8-encode` and `cat-ft8-decode` binaries and
 //! `std::error::Error`. The `profile` feature builds the measurement
