@@ -3934,9 +3934,10 @@ does is unchanged up to the point where it gives up on a candidate.
    off in `HOST`. The arithmetic is rule 3's (`f32` `+ − × ÷`, no FMA,
    no `f64`, no square root).
 6. **Small and the Cortex-M builds.** `SMALL` is never given hints and
-   its outputs are byte-identical to B's. Both Cortex-M33 images are
-   byte-identical to B's in their loaded sections: the unhinted path's
-   code does not change.
+   its outputs are byte-identical to B's. The Cortex-M33 `small` image
+   keeps B's flash, static RAM and frames, and its emulated instructions
+   per slot equal B's; the host image may move by the unhinted path's
+   small code changes (−12 B in development) within N2's S1 limits.
 
 ### Hint models for acceptance (fixed now)
 
@@ -4052,8 +4053,8 @@ a-priori frame (two copies of the 174 soft bits and the hypotheses);
 
 A clean branch from N2's merged tip; the prototypes' history is not
 merged. One thing per commit, CI passing on each: `DecodeHints`,
-`ApConfig` and the hinted pass calls with no kind enabled (outputs and
-both Cortex-M33 images byte-identical to B's); the hypotheses, the
+`ApConfig` and the hinted pass calls with no kind enabled (outputs
+byte-identical to B's, Cortex-M33 sizes as S1); the hypotheses, the
 agreement, the tone purity and the 174-bit distance, with tests; the
 a-priori stage and the kinds; the subtraction rule extended to
 a-priori decodes; `Decode::apriori()` and the decode command's
@@ -4088,10 +4089,14 @@ rules. It also records:
   this plan uses N2's figure. If E_N2 plus N3's development bound
   (recomputed with the re-measured n) exceeds 1 × 10⁻⁵, the round stops
   with no acceptance data made.
-- **Identity.** Both Cortex-M33 images' loaded sections equal B's, and
-  `small` and every unhinted output equal B's on the development data.
+- **Identity.** The Cortex-M33 images meet S1, and `small` and every
+  unhinted output equal B's on the development data.
   This is a property of the code, not of data: if it fails, the code is
   fixed before the freeze.
+- **P3's figures complete.** Before the freeze, P3 is measured on every
+  development row this plan bounds (bench by set under H and M, host one
+  pass, the WAVs, `small` timing, the −17 dB rows), and the provisional
+  values above are replaced by those figures.
 - **N2's acceptance data, now development data.** `snsa2`,
   `snsa2e0001–3000` (both list lengths), corpus seed 102, `spread-a2`,
   `spread-a2x`, `spreadlow-a2` and N2's two off-air sessions are run
@@ -4177,7 +4182,7 @@ and N2's stages in the same run.
 | G2 | Against the reference | M: K on the `spread-a3` main grid ≥ 0.5 × K_dev,M (P1's value would give 0.534); H reported |
 | G3 | Bench gain | `snsa3` pooled crowded+wide+fading new decodes a slot (host three passes), under H ≥ 0.5 × G_dev,H (provisional 0.185) and under M ≥ 0.5 × G_dev,M; at or below −17 dB each ≥ 0.5 × its development value |
 | G4 | Fading | `snsa3` `fading` new decodes a slot (host three passes), under H ≥ 0.5 × F_dev,H (provisional 0.199) and under M ≥ 0.5 × F_dev,M |
-| S1 | Small and Cortex-M | `small` outputs byte-identical to B's on every set; both Cortex-M33 images' loaded sections byte-identical to B's (so flash, static RAM and every frame equal); `check.sh --stack` passes |
+| S1 | Small and Cortex-M | `small` outputs byte-identical to B's on every set; Cortex-M33 `small` image: flash, static RAM and every frame equal to B's, emulated instructions per slot on the pinned inputs equal to B's; host image: flash ≤ B's + 128 B, no frame above B's + 64 B, static RAM ≤ B's; no FMA, no `f64` helper; `check.sh --stack` passes |
 | L1 | Losses | per configuration and hint model (none, H, M), lost on crowded+wide+fading ≤ 3; `masked`, `edges` ≤ 2 each |
 | L2 | Clean sets | as N1, with no hints and M: `sweep` and corpus sweep 50% points not worse by more than 0.05 dB; corpus crowded, dt, freq lost ≤ 2 each |
 | L3 | Per bin | as N1, under H and M: each 2 dB bin over crowded+wide+fading+masked, and each fdop of `spread-a3`: b − c ≤ 3·√(b + c) |
