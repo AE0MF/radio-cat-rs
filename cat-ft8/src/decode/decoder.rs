@@ -423,7 +423,7 @@ impl DecodeConfig {
     /// the second attempt off, and with OSD-1 at
     /// [`OsdConfig::new(10, 21)`](OsdConfig::new) the decoder is as before
     /// it. The limit of 31 is the largest at which the second tier's
-    /// counted false decodes on 6.9 million development empty slots keep
+    /// counted false decodes on 6.9 million test empty slots keep
     /// the 95% upper bound of its rate at or below 5 × 10⁻⁶ per slot. On
     /// 6.9 million fresh empty slots this preset made 15 false decodes,
     /// all of the second tier: 95% upper bound 4.6 × 10⁻⁶ per slot,
@@ -467,8 +467,8 @@ impl DecodeConfig {
 
     /// Small targets: normalised min-sum, which costs about a third as
     /// much per round as sum-product, 75 candidates, one pass (a small
-    /// target cannot hold the slot's residual) and no OSD-1 (not gated for
-    /// it); otherwise as [`DecodeConfig::HOST`], the second attempt
+    /// target cannot hold the slot's residual) and no OSD-1 (not validated
+    /// for it); otherwise as [`DecodeConfig::HOST`], the second attempt
     /// included (belief propagation only), but without order 2 or the
     /// multi-symbol attempt (a small target decodes from the spectrogram;
     /// it has no slot audio to give the candidates).
@@ -1088,8 +1088,9 @@ pub struct DecodeReport {
     /// failed: every attempt, so a candidate whose later attempts
     /// ([`DecodeConfig::retry`], [`DecodeConfig::multi_symbol`]) ran after
     /// such earlier ones counts once more for each than its result shows
-    /// (the CRC trials, which is what bounds false decodes). Of these, [`DecodeReport::last_attempt_crc_failed`]
-    /// are candidates' results.
+    /// (the CRC trials, which is what bounds false decodes). An attempt
+    /// whose OSD-1 then decodes is not counted. Of these,
+    /// [`DecodeReport::last_attempt_crc_failed`] are candidates' results.
     pub crc_failed: usize,
     /// Candidates whose result is a CRC failure (their last attempt's):
     /// with `decoded`, `duplicates`, `all_zero_rejected` and
@@ -1353,7 +1354,6 @@ impl<'a> Decoder<'a> {
         // storage replaces the one before, and stored once the candidate
         // is over.
         let mut earlier = Earlier::default();
-        let mut first = 0u16;
         let decoded = loop {
             // The soft bits, and OSD-1's second tier on them (at the first
             // tier's limit: none).
@@ -1412,7 +1412,6 @@ impl<'a> Decoder<'a> {
                 crc_failures: earlier.crc_failures
                     + u8::from(matches!(decoded, Err(BpFailure::Crc))),
             };
-            first = earlier.to_entry();
             attempt = next;
         };
         let result = decoded.map(|d| {
@@ -1430,7 +1429,7 @@ impl<'a> Decoder<'a> {
                 rounds: d.rounds,
             }
         });
-        hist[0] = first;
+        hist[0] = earlier.to_entry();
         Some(result)
     }
 

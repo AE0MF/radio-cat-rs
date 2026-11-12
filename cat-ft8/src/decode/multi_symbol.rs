@@ -256,6 +256,8 @@ pub(crate) fn tone_values(
     let centre_hz = f0_hz + 3.5 * TONE_SPACING_HZ;
     // The phase step a sample, in 2⁻³² turns.
     let step = (centre_hz * (4_294_967_296.0 / SAMPLE_RATE as f32)) as u32;
+    // A skip past the audio feeds no samples, as one at its end does.
+    let skip = skip.min(audio.len());
     let len = audio.len() as i32;
     let n = DECIMATION as i32;
     // Every sample the candidate's blocks read, checked once.

@@ -304,6 +304,11 @@ fn nothing_to_measure_leaves_the_values() {
     let erased = tone_values(&vec![0.0; 100], 0, T0, F0, &mut cells);
     assert_eq!(erased.count_ones() as usize, SYMBOL_COUNT);
     assert!(cells.iter().flatten().all(|&c| c == [0.0, 0.0]));
+    // A skip past the end of the audio: the same, not a panic.
+    let mut cells = Box::new([[[0.5; 2]; 8]; SYMBOL_COUNT]);
+    let erased = tone_values(&[0.0; 1000], 2000, T0, F0, &mut cells);
+    assert_eq!(erased.count_ones() as usize, SYMBOL_COUNT);
+    assert!(cells.iter().flatten().all(|&c| c == [0.0, 0.0]));
 }
 
 /// Bit `i`'s value as the codeword of `symbols` holds it.
