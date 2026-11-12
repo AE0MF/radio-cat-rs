@@ -651,7 +651,7 @@ fn compare_set(set: &str, block: &str, sa: &[SlotResult], sb: &[SlotResult], gai
     }
     if o.osd2_runs > 0 {
         println!(
-            "  OSD with order 2 (new run): runs {}, decodes {}",
+            "  OSD stage with order 2 (new run): runs {}, decodes {} (its OSD-1 fallback included)",
             o.osd2_runs, o.osd2_decodes
         );
     }

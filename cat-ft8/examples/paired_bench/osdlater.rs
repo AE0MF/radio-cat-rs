@@ -194,7 +194,13 @@ fn count_slot(cal: &mut Cal, samples: &[f32], skip: usize, setup: &Setup, label:
     let mut scratch = Box::new(CandidateScratch::new());
     let mut osd = Box::new(OsdScratch::new());
     let mut store = vec![Decode::EMPTY; setup.decodes];
-    let limit = setup.config.osd.map_or(0, |o| usize::from(o.candidates));
+    // The later attempts run only on candidates below both OSD's limit and
+    // the retry rank.
+    let limit = setup
+        .config
+        .osd
+        .map_or(0, |o| usize::from(o.candidates))
+        .min(usize::from(setup.config.retry));
     let full = setup.config.with_osd(None);
     let mut cands = vec![Candidate::default(); CANDIDATES.max(full.candidate_capacity())];
     // The full decode first, for its passes and its decodes; then each

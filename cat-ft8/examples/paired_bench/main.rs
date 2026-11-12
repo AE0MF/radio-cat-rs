@@ -402,11 +402,25 @@ fn command(cmd: &str, args: &[&str]) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-/// Commit (with "+dirty" for uncommitted changes), rustc and CPU.
+/// Commit, rustc and CPU. The commit is the one `PAIRED_BENCH_COMMIT`
+/// named when the bench was built, where it was set; otherwise the source
+/// directory's at run time (with "+dirty" for uncommitted changes), which
+/// need not be the binary's, so it is marked "(source at run time)".
 pub fn provenance() -> String {
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let commit = command("git", &["-C", dir, "rev-parse", "HEAD"]);
-    let dirty = command("git", &["-C", dir, "status", "--porcelain"]);
+    let commit = match option_env!("PAIRED_BENCH_COMMIT") {
+        Some(built) => built.to_string(),
+        None => {
+            let dir = env!("CARGO_MANIFEST_DIR");
+            let head = command("git", &["-C", dir, "rev-parse", "HEAD"]);
+            let dirty = command("git", &["-C", dir, "status", "--porcelain"]);
+            let dirty = if dirty.is_empty() || dirty == "unknown" {
+                ""
+            } else {
+                "+dirty"
+            };
+            format!("{head}{dirty} (source at run time)")
+        }
+    };
     let cpu = fs::read_to_string("/proc/cpuinfo")
         .ok()
         .and_then(|s| {
@@ -416,12 +430,7 @@ pub fn provenance() -> String {
         })
         .unwrap_or_else(|| "unknown".into());
     format!(
-        "commit {commit}{}\nrustc {}\ncpu {cpu}\n",
-        if dirty.is_empty() || dirty == "unknown" {
-            ""
-        } else {
-            "+dirty"
-        },
+        "commit {commit}\nrustc {}\ncpu {cpu}\n",
         command("rustc", &["--version"])
     )
 }

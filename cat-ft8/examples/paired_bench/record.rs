@@ -61,9 +61,11 @@ pub struct DecodeRecord {
     /// OSD after it: its stage the candidate's last attempt's): saved as
     /// `"msd":true`, and left out otherwise.
     pub msd: bool,
-    /// Decoded by OSD with order 2 (`Stage::Osd2` the last stage before
-    /// `Stage::Snr`; `osd` is set too): saved as `"osd2":true`, and left
-    /// out otherwise.
+    /// Decoded on the stage where OSD with order 2 ran (`Stage::Osd2` the
+    /// last stage before `Stage::Snr`; `osd` is set too): saved as
+    /// `"osd2":true`, and left out otherwise. The stage's OSD-1 fallback
+    /// counts too, so this is not order 2's own yield (`osdlater` splits
+    /// the two).
     pub osd2: bool,
 }
 
@@ -854,10 +856,13 @@ pub fn decode_passes_input(samples: &[f32], skip: usize, sent: &[Sent], setup: &
         .enumerate()
         .map(|(i, d)| origins.record(d, pass_of(i)))
         .collect();
-    // The last pass's failures, found again (deterministic, not timed).
+    // The last pass's failures, found again (deterministic, not timed),
+    // with every attempt that pass made: nothing is subtracted after the
+    // last pass, so `audio` is the residual it decoded.
     let mut failed: Vec<(usize, BpFailure)> = Vec::new();
     for i in 0..dec.candidates().len() {
-        if let Some(Err(f)) = dec.decode_candidate(i, &mut scratch) {
+        if let Some(Err(f)) = dec.decode_candidate_with_audio(i, &mut scratch, &audio, skip, |_| {})
+        {
             failed.push((i, f));
         }
     }
