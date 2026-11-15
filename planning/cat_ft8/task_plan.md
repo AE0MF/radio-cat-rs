@@ -3524,6 +3524,99 @@ three passes) 0.567, at or below −17 dB 0.2230. S_dev (development
 spread set, host) 32/360; K_dev 0.421. Small: none (unchanged by
 design).
 
+### Freeze record (2026-11-14)
+
+**C** is adef925 (58a18ce, 1181adc, 6420098, 9ac5ae5, 830f467, 31ebf76,
+728354e, 16f27ce, adef925 on e0b41b3), with every CI step passing
+locally on the tip. **B** is 70420ea (N1 merged). The acceptance runs
+use exactly these binaries (aligned builds as in C1, one `Cargo.lock`
+for both; C's `paired_bench` names its commit at build time):
+
+| Binary | B | C |
+|---|---|---|
+| x86-64 `cat-ft8-decode` | f1e6d11ede058d2d9876fc439f94b2788de60ded08f8d00220b232b252563e03 | 17e96edc572812655c9398a65868ec0702320d5e6afb667e9d560735c9781999 |
+| x86-64 `paired_bench` | 2752f55a4c939e0f494ab9befb880df3ff7326160d293e77e11a35d547307cdd | 51b0a59a907aff0e770ec8ca0482b0fa6b01f0f37eacd233e4dc6b93dd612559 |
+| AArch64 `cat-ft8-decode` | b70922b4aa3beea4db6b83382ce5b4110cac4738b67664ae936b68b1b927f18b | f507496c0eeec1411b009f32fb8d22d1cf019183778603ce529faa988a8e4fdf |
+| AArch64 `paired_bench` | 9e1ee42e0ad4cfd81b301c3936b43f664c78f34129b09b826a3697e36530ebf6 | 7f06cfe206227eaef178ae3bc030e524d09e1112345849a2957952cf4c8888dd |
+| Cortex-M33 small image | 810be48752f41f74621abc2c8f4e45a2674b037420ba71a2ac70f2f591ea99f6 | 4e2cbf672402582c8380f8c1207d22fdbd0d27253aa10914ec9911fc4839c7f0 |
+| Cortex-M33 host image | 8d22319efc862e7bd897ca955659b2e69013afa345104ad2559128a012fa615c | aa6331d1d31d4842542679535441c9a8df0d1eaef68663146c40ed5ea1886e16 |
+
+The scripts out of tree (builds, comparison, timing, emulation, the
+empty-slot count's driver, and the generation of the acceptance data
+through N1's spread wrapper and the synthetic-set generator, both
+unchanged) are pinned by one manifest of their SHA-256s, itself SHA-256
+bd63e836a274260fc94cbf63507cc3d5f7edb656692345bf0f391d750ebc04c3;
+`ft8sim` and `jt9` are from WSJT-X 3.0.0-rc1, the same files as N1's.
+
+**C against the prototype.** Every decode is equal on all the
+development data above: the 800 WAV slots (host and host one pass, byte
+for byte), the development spread set, the off-air recording, the
+corpus Watterson set and seed-1 sets, and the bench blocks `main`,
+`cap1`, `cap2` in both host configurations; `small` is byte-identical
+to B's everywhere. The bench records differ from the prototype's only
+in fields the fix round changed on purpose: the outcome codes of
+messages not decoded (29, 24 and 12 host slots on `main`, `cap1`,
+`cap2`: C classifies the last pass's failures with the slot's audio, so
+a miss's outcome names the attempt that ran last); `crc_failed`, now a
+count of every attempt's CRC failures (larger in 11, 10 and 6 host
+slots, 8, 10 and 4 one-pass slots); the prototype's `second_attempts`,
+now `second_attempts` plus `msd_attempts`; the new keys `msd_attempts`,
+`osd2_runs`, `msd` and `osd2`; and the stage names in `seconds`. The
+aligned builds' outputs equal the unaligned builds' on every bench
+record and WAV slot, for B and for C.
+
+**C's development bounds** are the prototype's (above), unchanged:
+host lost on crowded+wide+fading 1, 2 and 1 (L_dev 2), one pass and
+small 0; Q_dev 0; G_dev 0.567 (`cap2`), at or below −17 dB 0.2230;
+S_dev 32/360, K_dev 32/76 = 0.421. G1 40, G2 0.211 and G3 0.2835 and
+0.1115 stand.
+
+**n and the empty-slot bound.** C's `crowded` host records: 24 832 OSD
+runs over 1 800 slots, n = 13.7956 (13.8167, 13.8200, 13.7500). C's
+`paired_bench osdlater host` on `qv0000`–`qv2999` (6.9 M slots):
+M = 68 999 999 OSD runs, F = 24 (order 2: 6, OSD-1: 16, multi-symbol:
+2; by distance 26: 2, 27: 5, 28: 5, 29: 1, 30: 6, 31: 5). The total bound
+U95(F) × n / M is **6.748 × 10⁻⁶** per slot (N1's stage alone, F₁ = 16:
+4.859 × 10⁻⁶), within 1 × 10⁻⁵.
+
+**A76 development timing on `main`** (C1's rules; 14 runs, all valid):
+
+| Row | B | C | Change | Bound |
+|---|---|---|---|---|
+| host, 200 crowded 40-signal slots | 75.35 ms | 79.00 ms | +4.84% | +7.0% |
+| host, 300 sparse WAV slots | 25.839 ms | 28.743 ms | +11.24% | +16.0% |
+| host one pass, crowded | 16.50 ms | 16.60 ms | +0.61% | +2.0% |
+| small, crowded | 10.10 ms | 10.10 ms | +0.0% | +1.0% |
+| small, sparse | 12.527 ms | 12.490 ms | −0.30% | +1.0% |
+| marginal, pooled crowded+wide+fading | B pass 3: 15.535 ms per new decode | 8.935 ms per new decode | – | ≤ B |
+
+C1 passes on `main`. On the sparse slots, by stage: the multi-symbol
+attempt +2.33 ms, order 2 +0.70 ms, OSD-1 −0.13 ms (reported).
+Cortex-M33 (emulated, the seven slots): small instructions per slot
+×1.0001 (worst slot ×1.0001), small flash +48 B, host flash −264 B,
+static RAM equal, the largest frame change `decode_a_slot` +40 B, no
+FMA, `check.sh --stack` passes; deepest measured stack 5 600 → 5 680 B
+(reported). AArch64 records and outputs equal x86-64's for B and C (9
+bench records, 800 WAV slots × 4 modes), and the tests pass on the A76.
+Every acceptance name re-checked unused on both test machines on
+2026-11-14.
+
+**The two off-air sessions**, recorded by the maintainer before the
+freeze on 2026-11-12 and 2026-11-14 (20 m, 81 slots each, none clipped;
+162 slots and 3 287 depth-3 reference decodes together), are stored
+apart from the development recordings as
+`n2-offair/261112_214856_TS-570D` and `n2-offair/261114_232148_TS-570D`,
+each with a manifest of every file's SHA-256 (the WAV slots, the 48 kHz
+originals, `slots.jsonl`, `session.json`, and `reference.jsonl`, the
+reference decoder's depth-2 and depth-3 output):
+
+| Session | Reference, depth 2 / depth 3 | Manifest SHA-256 | `reference.jsonl` SHA-256 |
+|---|---|---|---|
+| 2026-11-12 | 1 721 / 1 773 | 3d0b12dd7c1ab179c7ca831f86fcb525bed909d8a5f06d8f242923b20abc7eee | 5d97aa7cd9de507430622db81a2591e7fe5ad42173f890f09dc1b944451a1ccb |
+| 2026-11-14 | 1 477 / 1 514 | a455cbc1e19b68d244127c267552cb1867dec70c29939e7b12122f1bf2615718 | ea332ca0b3ec8b7c60a18c008a6bd9761e838d24fd17b4173d014ae8cd02763e |
+
+No build of this decoder has read either session.
+
 ### Acceptance data (reserved 2026-11-11)
 
 Fresh, generated after the freeze, never seen by this decoder before
