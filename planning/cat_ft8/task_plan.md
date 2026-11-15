@@ -3654,6 +3654,46 @@ counts for F2 and for the freeze's bound are made in tree with
 `paired_bench osdlater` and `osdlater sum`, which count N1's and N2's
 stages together as the development count did.
 
+### Acceptance data as generated (2026-11-14)
+
+Generated after the freeze, before any run of B or C on it, as N1's
+was: `spread-a2` (900 slots, seed `spread-a2`), its reported points
+(fdop 0.2 and 3 Hz at −16 dB, 200 slots, seed `spread-a2x`),
+`spreadlow-a2` (2 000 slots, seed `spreadlow-a2`) and the corpus
+seed-102 sets (`sweep` 1 050, `dt` 210, `freq` 150, `crowded` 80), none
+clipped; every file hashed, then the reference decoder (WSJT-X
+3.0.0-rc1 `jt9`) run at depth 3 and 2 on the spread sets. One manifest
+of every set's and every reference output's SHA-256 has SHA-256
+bd33edef9673072f62f7a7f2e7d87064e1de87acdafe3eb49b80c463e13bdc1f. The
+files' write protection is not enforced by their file system, so these
+hashes are checked before and after every run; a mismatch voids the
+set.
+
+The reference decoder's first invocation produced no decodes: it passed
+each set's path relative to a directory other than the one `jt9` ran
+in, so every call named a file that did not exist there, and `jt9` read
+no audio and printed nothing (0 of 900, 0 of 200, 0 of 2 000). That
+output was discarded, read by no build of this decoder. The reference
+output recorded here and in the manifest is the second invocation, with
+absolute paths, run once at each depth.
+
+The reference, decoded of sent (depth 3 / depth 2): `spread-a2` 806 /
+783 of 900, `spread-a2x` 186 / 185 of 200, `spreadlow-a2` 0 / 0 of
+2 000. By point on the main grid, depth 3 (J) / depth 2, 100 each:
+
+| fdop | −18 dB | −16 dB | −14 dB |
+|---|---|---|---|
+| 0.5 Hz | 78 / 71 | 98 / 94 | 100 / 100 |
+| 1 Hz | 79 / 73 | 100 / 98 | 99 / 99 |
+| 2 Hz | 55 / 53 | 98 / 97 | 99 / 98 |
+
+and at −16 dB, 0.2 Hz 98 / 98, 3 Hz 88 / 87. Messages the reference
+printed that were not sent: `spread-a2` 5 / 3, `spreadlow-a2` 11 / 0,
+`spread-a2x` 0 / 0. J = 806 is scored as N1's was: three correct
+decodes the reference printed with a trailing "?" marker (one at each
+fdop, −18 dB) count as misses; counting them would give 809. Fixed
+before C is run: G2 uses J = 806.
+
 ### Criteria (C against B; applied mechanically)
 
 | ID | Criterion | Pass if |
