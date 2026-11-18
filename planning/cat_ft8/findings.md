@@ -19155,6 +19155,31 @@ commit.
   point and the scratch's types laid over `f32` cells, which needs
   `unsafe` or a rewrite of the scratch as cell views.
 
+## Multi-symbol detection and OSD-2 on the second attempt, the sensitivity programme's second round (N2, results change, 2026-11-16)
+
+Base B: 70420ea. C: adef925. The change, its development data, its
+criteria and the acceptance result are in task_plan.md (N2): a
+multi-symbol attempt from the slot's audio after the second attempt,
+and OSD-2 over the least reliable basis rows on the second attempt.
+`HOST`: `OsdConfig::new(10, 21).with_tier2(31)`, order 2 with 32 rows
+and tier-2 limit 28, `MultiSymbolConfig::new(3000, 28)`, `retry` 10;
+`SMALL` unchanged. Accepted by the maintainer's decision on a result
+that failed four rows as written (O1, F1, T1 and X2's strict reading;
+see "Acceptance result" in task_plan.md) and merged by fast-forward.
+
+### Results
+
+- Off-air, two new 20-minute sessions on 20 m (162 slots, 3 287
+  reference decodes): host 2 440 → 2 525 (+86, −1); one pass 1 979 →
+  1 996 (+17, −0).
+- `spread-a2` host +74, −0; the 800 WAV slots +130, −0 (host), +24, −0
+  (one pass); small unchanged everywhere.
+- Empty slots: 8.221 × 10⁻⁶ false decodes per slot (bound 1 × 10⁻⁵).
+- Cortex-A76: host +4.89% crowded, +11.05% sparse; one pass +0.61%;
+  small 0.00% crowded, −0.31% sparse.
+- Cortex-M33 small image: flash +48 B, static RAM equal, deepest stack
+  5 600 → 5 680 B, emulated instructions × 1.0001.
+
 ## A second soft-bit metric on failure and OSD-1 in two tiers, the sensitivity programme's first round (N1, results change, 2026-11-10)
 
 Base B: 363e7af (387f343's library with the bench's level sets). C:

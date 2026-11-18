@@ -25,7 +25,10 @@ approved; S0 and S2 done (stopped at Checkpoint S2); S1 not needed (S2
 measured the sub-sample timing residue at −53 dB at worst); S3 next,
 not started. Sensitivity programme (2026-11-09): N1 accepted 2026-11-10
 (C = 84b03d9; every criterion passed) and merged by fast-forward
-(79ba424); findings.md "N1", ADR 0024 amended 2026-11-10. `spread-a1`
+(79ba424); findings.md "N1", ADR 0024 amended 2026-11-10. N2 accepted
+2026-11-16 by the maintainer's decision (C = adef925; the rows that
+failed as written are listed in "Acceptance result" under N2) and
+merged by fast-forward; findings.md "N2". `spread-a1`
 is now a standing spread set: every later round that changes results
 runs it (host and small) under the rule in N1's "On PASS". Next round:
 N2, planned 2026-11-11 (section "N2"; not started), then N3 and N4.
@@ -3730,6 +3733,32 @@ they were chosen, the false-decode budget and the measured rate, and the
 acceptance numbers. **On FAIL:** nothing merges; the branch is kept;
 the failed rows are recorded as measured; the next step is the
 maintainer's. **Incomplete:** as N1.
+
+### Acceptance result (2026-11-16)
+
+Run once, with the binaries and scripts the freeze record pins, on the
+data generated after it and the two off-air sessions. As written, the
+result is FAIL on four rows; every other row passed.
+
+| Row | Result | Figures |
+|---|---|---|
+| F2 | PASS | F 30, C_a 68 999 996, n_c 13.94: 8.221 × 10⁻⁶ |
+| O1 | FAIL as written | host, pooled: reference 3 287, B 2 440 → C 2 525 (+86, −1); 4 decodes outside the reference's output. One pass: +17, −0, none outside |
+| F1 | FAIL as written | the 4 off-air decodes above; one new false decode on `snsa2` `quiet4` (20 signals), host pass 3, through OSD-1 |
+| T1 | FAIL as written | `quiet4` host, from the same false decode; every other set and configuration passed |
+| X2 | FAIL strictly, PASS leniently | host pass 1: 9 of 73 336 entries differ (7 with a tier-2 decode, 2 other), each with the same payload |
+| R1, G1–G3, S1, L1–L4, W1, C1, M1, X1 | PASS | `spread-a2` host +74, −0; K 0.3394 (J = 806); WAVs +130, −0; A76 host +4.89% crowded, +11.05% sparse, one pass +0.61%, small 0.00% / −0.31%, 9.596 ms per new decode against B's 15.884 |
+
+The four off-air decodes are `VA6RR KQ6RT +27` (1 142.5 Hz) and
+`W5LST KC9HYY R-08` (1 139.9 Hz) in 215545 of the first session, and
+`TJ1GD C6AVD FL15` (527.7 Hz) in 233345 and 233445 of the second. The
+reference decoded each of these messages at the same frequency (within
+3 Hz) in a nearby slot of the same parity; O1 as written has no rule
+for that case.
+
+The maintainer accepted N2 on this result: the four off-air decodes as
+real, the one bench false decode as within the empty-slot bound, and
+X2 by its lenient reading. N2 was merged by fast-forward.
 
 ### Interactions
 
