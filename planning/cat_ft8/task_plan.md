@@ -3781,7 +3781,8 @@ The third round of the sensitivity programme. It changes results;
 nothing in it has been run on acceptance data. Every number below is on
 development data and says so. The development base is N2's frozen
 change (adef925); the round's base B is N2's merged tip (see
-"Ordering").
+"Ordering"): 26438c5, whose code is adef925's (the merge added planning
+records only).
 
 ### Why
 
@@ -4111,6 +4112,12 @@ adef925 on the development data, P3's development run is repeated on it
 before the freeze (same settings, nothing re-chosen) and the bounds
 below are re-derived from that run.
 
+N2 was accepted and merged (26438c5). Its tip's code is adef925's, so
+B decodes as the development base did; P3's development run was
+nevertheless repeated on it with C ported to it (branch from 26438c5),
+the same settings and nothing re-chosen, and the bounds below re-derived
+from that run.
+
 ### Freeze point
 
 As N2's: one commit that holds C and its tests; shows C's records and
@@ -4122,7 +4129,11 @@ pinned by SHA-256, the development bounds (below, from C's own records
 under H and M), n re-measured for both populations on C's development
 `crowded` records, and the A76 development timing on `main` under C1's
 rules. It also records:
-- **The budget check.** N2's accepted false-decode bound (N2's F2 figure
+- **The budget check** (amended 2026-11-22, see "Budget"). The joint
+  bound of N1's and N2's accepted counts and N3's development counts
+  (recomputed with the re-measured n) is at most 1 × 10⁻⁵, or the round
+  stops with no acceptance data made. The text that follows is the rule
+  as first written, kept for the record: N2's accepted false-decode bound (N2's F2 figure
   on `snsa2e0001–3000`), called E_N2, replaces 6.748 × 10⁻⁶ wherever
   this plan uses N2's figure. If E_N2 plus N3's development bound
   (recomputed with the re-measured n) exceeds 1 × 10⁻⁵, the round stops
@@ -4139,8 +4150,8 @@ rules. It also records:
   `spread-a2x`, `spreadlow-a2` and N2's two off-air sessions are run
   once with C under H, M and causal hints and reported. Nothing in the
   change may be re-chosen on them. If C makes a false decode there by
-  F1's rule or O1's rule, or the empty-slot count with E_N2 exceeds the
-  budget, the round stops with no acceptance data made.
+  F1's rule or O1's rule (the maintainer's, below), or the joint bound
+  with those counts exceeds the budget, the round stops with no acceptance data made.
 - If C1 fails on `main`, the round stops with no acceptance data made.
 - Every acceptance name re-checked unused, on the x86-64 and the
   Cortex-A76 test machines.
@@ -4211,8 +4222,8 @@ and N2's stages in the same run.
 | ID | Criterion | Pass if |
 |---|---|---|
 | F1 | No new false decodes on signal data | 0 in every set, pass, configuration and hint model; judged against the generator's transmitted messages where the set has them (every synthetic set, `spreadlow-a3`, the 800 WAV slots), against the reference's depth-2 and depth-3 output otherwise, and off-air by O1's rule |
-| F2 | Empty slots | host, on `snsa3e0001–3000`, separately with 64-entry and 256-entry lists: E_N2 + Σ over the two populations of U95(F_p) × n_p / M_p ≤ 1 × 10⁻⁵, F_p the accepted a-priori codewords of population p (all kinds), M_p its candidates counted there, n_p its candidates per slot of C on `snsa3` `crowded`, measured again (the same under every hint model: an a-priori decode runs only after failure and is not subtracted on its own evidence); counts per kind reported |
-| O1 | Off-air | causal hints, each of host and host one pass, pooled over the new sessions, against the reference's depth-3 list: lost − gained ≤ 0; gained − lost ≥ ⌈0.012 × J⌉ (J the reference's count); no decode outside the reference's depth-2 and depth-3 output for its slot unless confirmed by the rule below (an unconfirmed one fails F1 and O1) |
+| F2 | Empty slots | host, on `snsa3e0001–3000`, separately with 64-entry and 256-entry lists: the joint bound ("Budget") over N1's and N2's stages and N3's two populations, all counted in C's run there, ≤ 1 × 10⁻⁵ (N1's and N2's stages as N2's F2 counted them, n_c on `snsa3` `crowded`); F_p the accepted a-priori codewords of population p (all kinds), M_p its candidates counted there, n_p its candidates per slot of C on `snsa3` `crowded`, measured again (the same under every hint model: an a-priori decode runs only after failure and is not subtracted on its own evidence); counts per kind reported, and the former form E_N2 + Σ U95(F_p) × n_p / M_p alongside, not judged |
+| O1 | Off-air | causal hints, each of host and host one pass, pooled over the new sessions, against the reference's depth-3 list: lost − gained ≤ 0; gained − lost ≥ ⌈0.012 × J⌉ (J the reference's count); no decode outside the reference's depth-2 and depth-3 output for its slot unless confirmed by the maintainer's rule below (an unconfirmed one fails F1 and O1); the identical-message rule reported alongside, not judged |
 | R1 | Standing spread set | N1's rule on the `spread-a1` main grid, host and small, no hints and M: lost − gained ≤ 2·√(lost + gained), and K not lower than B's by more than 0.03 |
 | G1 | Spread gain | `spread-a3` main grid, host: H gained − lost ≥ ⌈0.5 × 80/360 × 900⌉ = 100; M gained − lost ≥ ⌈0.5 × 50/360 × 900⌉ = 63; at each fdop gained ≥ lost under each |
 | G2 | Against the reference | M: K on the `spread-a3` main grid ≥ 0.568 (0.5 × K_dev,M = 0.5 × 1.136); H reported |
@@ -4242,20 +4253,59 @@ already bounds at 1.2 × 10⁻⁶, so five shares would not fit in what N2
 leaves. The kinds are counted and reported one by one; each population
 is judged on all its kinds together.
 
-**Decodes outside the reference, off-air (fixed now).** A decode of C
-outside the reference's depth-2 and depth-3 output for its slot is
-confirmed only if the reference decoded the identical message (same
-text) in the same session, in a slot of the same 15 s parity at most 4
-such slots (2 minutes) before or after, at an audio frequency within
-10 Hz. Otherwise it is a false decode. A confirmed one is listed and
-counted as neither gained nor lost. Why this rule: FT8 stations repeat
-an unanswered message in their own period on their own frequency, so
-an identical message beside a reference decode of it is strong
-evidence; a match on the call alone is not, because a hypothesis puts
-the right calls in the message by construction and its errors are in
-the other bits (a wrong report or ending). Disclosed: the rule was
+**Decodes outside the reference, off-air (the maintainer's rule,
+2026-11-18, adopted for N3 on 2026-11-22: "callsign decoded, message
+within known set").** A new decode of C outside the reference's depth-2
+and depth-3 output for its slot is confirmed only if both hold:
+- (a) every callsign it contains is a standard call and appears in the
+  reference's depth-2 or depth-3 output somewhere in the same session
+  (as a word of any decoded message). A hashed call never confirms.
+- (b) the message is a standard QSO message of one of these forms:
+  `CQ` (with or without a CQ modifier: three digits or one to four
+  letters) with a call and a grid; call call grid; call call report;
+  call call R+report; call call `RRR`, `RR73` or `73`. A report lies
+  within −50 to +50 dB; a grid is four characters (two letters A–R, two
+  digits). Free text, telemetry, nonstandard calls (a /R or /P suffix
+  included), `R` with a grid, and every other form never confirm.
+
+Otherwise it fails O1 and F1 counts it as a false decode. A confirmed
+one is listed and counted as neither gained nor lost; B's own outside
+decodes are listed and not judged. The rule confirms only what the
+reference's output supports: it cannot catch a false decode that
+carries calls the reference heard in a valid form, which an a-priori
+decode does by construction where the calls come from the hints, so
+the empty-slot count (F2) and F1's synthetic sets bound that case.
+
+The rule this plan first fixed is reported as a second column, not
+judged: the reference decoded the identical message (same text) in the
+same session, in a slot of the same 15 s parity at most 4 such slots (2
+minutes) before or after, at an audio frequency within 10 Hz. It was
 written after the development recording's one such decode (a repeated
-CQ, which it would confirm).
+CQ). It confirms only repeated messages, and a station's next message
+in a QSO is not the same text as its last; N2's acceptance failed on
+four outside decodes that the maintainer accepted as real.
+
+### Budget (the maintainer's rule from N3 on, 2026-11-18)
+
+The programme's false-decode budget is 1 × 10⁻⁵ per slot in total.
+Every stage is counted on the same empty blocks, and the total is
+judged by one exact 95% upper bound on the weighted sum of the stages'
+counts, which must be at most 1 × 10⁻⁵. With stage p's count F_p and
+weight w_p = n_p / M_p (n_p its runs per busy slot, M_p its runs counted
+on the empty blocks), Y = Σ w_p F_p, V = Σ w_p² F_p and w_M the largest
+weight, the bound is the 95% quantile of the gamma distribution of
+shape (Y + w_M)² ÷ (V + w_M²) and scale (V + w_M²) ÷ (Y + w_M) (Fay and
+Feuer's bound for weighted sums of Poisson counts). Separate 95% bounds
+added charge each zero-event stage its full three-event penalty and are
+much more conservative than 95%; under that sum N3 would not fit
+(8.221 × 10⁻⁶ + 2.22 × 10⁻⁶ = 1.044 × 10⁻⁵).
+
+With the figures to date: N1's and N2's stages F = 30, w = 13.94 ÷
+68 999 996 (N2's acceptance); N3's population at rank below 10 F = 0,
+w = 13.7956 ÷ 34.5 M; N3's two-call population at ranks 10–19 F = 0,
+w = 23.62 ÷ 69.0 M (N3's development counts). Y = 6.06 × 10⁻⁶ and the
+joint bound is **8.51 × 10⁻⁶** (N1 and N2 alone: 8.22 × 10⁻⁶). The rule
+was chosen after seeing these figures, and is disclosed as such.
 
 **On PASS:** the maintainer sees the decode change (per set, per SNR
 bin, per spread point, per kind, under each hint model, off-air,
