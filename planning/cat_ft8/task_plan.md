@@ -4223,6 +4223,106 @@ development bounds above are re-derived from C's records with the
 chosen values (G_dev, F_dev, S_dev and K_dev under H may change; under
 M they cannot).
 
+### Amendment: the fix round after the reviews (2026-11-23)
+
+The reviews of C (477c1d6's code) found two places where the code does
+not do what "The change" says, a bench hint seed that does not follow
+"Hint models", and work the decisions do not need. This amendment is
+fixed before any figure of the changed decoder exists. It chooses no
+parameter: every change below is a rule with no value to tune, so no
+development set is used to choose anything.
+
+**Changes to decode behaviour** (results may change; development data
+only):
+1. **No a-priori decoding on a candidate with an erased symbol.** A data
+   symbol is erased when its three soft bits are exactly 0: the symbol
+   lies outside the audio the decoder was given (a slot cut short, a
+   missing start, input skipped as missing, a candidate whose symbols run
+   past either end of the slot), or all eight of its tones have the same
+   value. Such a candidate is given up as before, with no hypothesis
+   tried. Why this and not one distance for every path: the empty-slot
+   count is made on full slots, so its candidates have no erased symbol;
+   with the rule, every candidate the a-priori stage runs on is of the
+   kind the count measures, with no new population. Belief
+   propagation's distance leaves out a bit of exactly 0, while OSD-1, the
+   fixed bits' disagreements and the whole message's distance decide it
+   as 0; over an erased symbol's bits that made a codeword found by
+   belief propagation nearer than the same codeword found by OSD-1 (on a
+   slot cut at about 13 s, 6 against 17 to 30 bits). Without erased
+   symbols the four agree except on a single soft bit of exactly 0 where
+   two tones tie, which occurs in full slots and so in the count as it
+   runs. The empty-slot counter applies the same rule (it calls the same
+   function), so it counts only the candidates the stage runs on: M and n
+   are counted again (half B, the two-call kind's ranks 10–19, and n on
+   the bench's `crowded` blocks).
+2. **Admissible means a plain standard message.** A codeword is a decode
+   of a hypothesis only if its payload is a standard message (`i3` 1)
+   with neither call hashed, both `/R` bits clear, and not `R` with a
+   grid, on every path (belief propagation and OSD-1) and every kind.
+   This is "unpacks without hashed calls" of "The change", item 2, as
+   the maintainer's outside-decode rule reads it: a hashed call, a `/R`
+   call and `R` with a grid never confirm, so an a-priori decode of one
+   off-air could only fail O1. It only removes decodes.
+3. **The bench's hints are seeded by the slot's set, block and index**,
+   as "Hint models" fixes them, and no longer by the transmitted
+   payloads alone (two slots that sent the same messages, and every slot
+   of a set with nothing sent, had the same hints). The model itself is
+   unchanged, except that a message that is not a standard message (free
+   text, below) gives no call to the hints. Every bench figure under H
+   and M changes with it; the WAV sets' hint files do not.
+
+**Changes that must not change any decision** (shown by records and
+outputs byte-identical to those of C with changes 1–3 alone, or, where
+those are the subject of the run, by equal decisions):
+- The rival check stops as soon as its answer is known: the threshold
+  D(W) + δ × m is set before the walk, a rival's sum stops at the first
+  bit that takes it past the threshold, and the walk ends at the first
+  rival at or under it. The 58 leading payload bits, the same in every
+  rival, are summed once. The sums are the same additions in the same
+  order as before, so with δ = 0 every decision is the one before. The
+  exact least rival distance is kept for measurement only.
+- Under M (no own or other call) the stage no longer computes soft bits
+  for ranks 10–19, where no kind it enables can run.
+- The library's interface changes shape (the hints and the settings are
+  separate arguments, the kind is a type, each kind's settings are one
+  record, measurement settings are under `profile`), a hinted entry
+  point for passes 2 and on is added, and the decode command and the
+  bench call the plain entry points when no hints are given.
+
+**A stress set for the whole-message kind** (development data; reported,
+not judged). Empty slots cannot measure the confusion the rival check
+exists for: the QSO partner sends a message of the two calls that is not
+a whole message, and the whole-message kind takes it for one. Set
+`partner`: each slot one signal at 200–2 800 Hz, dt −0.3…+0.7 s and an
+SNR uniform in −24…−10 dB, two random plain calls A and B, and by slot
+index in turn one of seven messages: `A B` with a report (−24…+9 dB), with
+`R` and a report, with a grid, `RRR`, `RR73`, `73`, or a free text of the
+partner's last over (`TNX 73 GL`, `TU 73 GL`, `73 TNX QSO`, `GL 73`,
+`TNX FER QSO`) that carries neither call. Decoded host three passes and
+one pass under H (the bench's model: own A and other B where the message
+is a standard one, random calls for free text, where any calls are the
+QSO's equally), once with the rival check and once without it. A decode
+is false if its payload is not the slot's. The development block is
+**`ptn1`**, 210 000 slots (30 000 of each message): with 0 false the
+one-sided 95% bound is 3.0 ÷ 210 000 = 1.43 × 10⁻⁵ per slot, and 2.5 ×
+10⁻⁵ per slot of the four messages that are not whole messages, below
+the rate before the check on `snsa2` (2 in 24 500 slots under H). The
+acceptance block **`ptn3`** (the same set, 210 000 slots) is made after
+the freeze with the other acceptance data and judged by F1 (0 false
+decodes under H, host three passes and one pass, with the check).
+
+**What is measured again with the changed decoder**, as "Development
+results re-measured" did: every development set and N2's sets under H
+and M, host three passes and one pass (gained, lost, false); the causal
+off-air hints on N2's two sessions and the quiet-band recording; with no
+hints, identity with B (bench, WAV sets, host and `small`); S1 on the
+Cortex-M33, with B's images rebuilt at C's build path; M1; the
+empty-slot counts and n, and the joint bound; C1 and X1 on the A76; and
+the rival check's cost per call and its worst case per slot on x86-64
+and the A76, and C1's rows with 256-entry pair lists (reported). A false
+decode on any development set by F1's rule, or a joint bound above 1 ×
+10⁻⁵, stops the round, and the next step is the maintainer's.
+
 ### Implementation
 
 A clean branch from N2's merged tip; the prototypes' history is not
