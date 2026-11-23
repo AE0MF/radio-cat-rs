@@ -168,6 +168,7 @@ pub fn set_size(set: &str) -> Option<usize> {
         "edges" => Some(EDGE_CASES.len() * 100),
         "empty" => Some(2_300),
         "masked" => Some(MASKED.iter().map(|m| m.1).sum()),
+        "partner" => Some(PARTNER.len() * 30_000),
         _ => None,
     }
 }
@@ -189,6 +190,40 @@ const EDGE_CASES: [(&str, f64, Option<f64>, usize, usize); 13] = [
     ("late1s", 0.0, None, SLOT_SAMPLES, 12_000),
     ("dt+0", 0.0, None, SLOT_SAMPLES, 0),
 ];
+
+/// The `partner` set's messages, by slot index in turn: what a QSO
+/// partner sends with the two calls A and B (a report, `R` and a report, a
+/// grid, the three whole messages) and a free text of the last over that
+/// carries neither call.
+const PARTNER: [&str; 7] = ["report", "rreport", "grid", "RRR", "RR73", "73", "text"];
+
+/// The `partner` set's free texts.
+const PARTNER_TEXT: [&str; 5] = [
+    "TNX 73 GL",
+    "TU 73 GL",
+    "73 TNX QSO",
+    "GL 73",
+    "TNX FER QSO",
+];
+
+/// A `partner` slot's message of kind `kind` ([`PARTNER`]).
+fn partner(r: &mut Rng, kind: &str) -> (String, Payload) {
+    let (a, b) = loop {
+        let (a, b) = (callsign(r), callsign(r));
+        if a != b && pack(&format!("{a} {b} 73"), &mut NoHashes).is_ok() {
+            break (a, b);
+        }
+    };
+    let text = match kind {
+        "report" => format!("{a} {b} {:+03}", below(r, 34) as i32 - 24),
+        "rreport" => format!("{a} {b} R{:+03}", below(r, 34) as i32 - 24),
+        "grid" => format!("{a} {b} {}", grid(r)),
+        "text" => PARTNER_TEXT[below(r, PARTNER_TEXT.len())].to_string(),
+        whole => format!("{a} {b} {whole}"),
+    };
+    let p = pack(&text, &mut NoHashes).expect("a partner message packs");
+    (text, p)
+}
 
 /// A full slot of `sent` (in order) plus white noise of RMS [`NOISE_RMS`]
 /// from `noise_seed`: the input of every set with signals, and of the
@@ -482,6 +517,20 @@ pub fn build(set: &str, block: &str, index: usize) -> Slot {
             (label.to_string(), sent, skip, cut)
         }
         "empty" => return empty_slot(index, &mut r, noise_seed),
+        "partner" => {
+            // One signal, −24…−10 dB; the message kind by index in turn.
+            let kind = PARTNER[index % PARTNER.len()];
+            let (text, payload) = partner(&mut r, kind);
+            let sent = vec![Sent {
+                text,
+                payload: payload.bits(),
+                freq: 200.0 + 2_600.0 * r.uniform(),
+                dt: -0.3 + r.uniform(),
+                snr: -24.0 + 14.0 * r.uniform(),
+                channel: None,
+            }];
+            (kind.to_string(), sent, 0, SLOT_SAMPLES)
+        }
         "masked" => {
             let kind = masked_point(index);
             (
