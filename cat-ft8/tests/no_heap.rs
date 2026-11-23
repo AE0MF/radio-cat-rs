@@ -15,7 +15,7 @@
 //! No heap in a decode: a counting global allocator (in this test only,
 //! never in the library) checks that the host presets' passes allocate
 //! nothing, plain and with a-priori hints that make a-priori decodes (a whole
-//! message among them), once
+//! message among them, so the rival check runs), once
 //! the caller's buffers exist. Its own test binary with no test harness,
 //! so that no other thread allocates while it counts.
 
@@ -84,7 +84,7 @@ fn main() {
     let mut store = vec![Decode::EMPTY; HOST_DECODES];
     let mut scratch = Box::new(CandidateScratch::new());
     let mut audio = s.clone();
-    // The last: a whole message.
+    // The last: a whole message, accepted after the rival check's full walk.
     for (name, slot, hints, want) in [
         ("plain", &s, None, None),
         ("party to the QSO", &s, Some(&party), Some(Kind::Qso)),

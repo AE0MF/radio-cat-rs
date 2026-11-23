@@ -20,7 +20,7 @@
 //! of a recursion of known size and then decodes (the slots of
 //! `common::qso_slot`, a busier one and `common::whole_message_slot`,
 //! plain or with a QSO's hints and a 256-entry pair list, the last with the
-//! whole-message kind). A
+//! whole-message kind, whose decode runs the rival check to the end). A
 //! deeper decode overflows the thread's guard page at a smaller `n`, and
 //! the child dies. For each kind of decode the
 //! largest `n` that completes is found by bisection; the difference of the
@@ -67,7 +67,7 @@ fn eat(n: usize, top: usize, f: &mut dyn FnMut(usize)) {
 
 /// Decodes the slots (with hints if `hinted`; plain otherwise); returns
 /// the a-priori decodes, and asserts with hints that one of them is a
-/// whole message.
+/// whole message (so the rival check ran to the end on it).
 fn decode(hinted: bool) -> usize {
     let own = DecodeHints::call("K1ABC").unwrap();
     let other = DecodeHints::call("W9XYZ").unwrap();

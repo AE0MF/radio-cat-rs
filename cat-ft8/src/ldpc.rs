@@ -90,6 +90,13 @@ impl Codeword {
         ((pair << (start % 64)) >> (128 - len)) as u32
     }
 
+    /// The 174 bits as three words, bit `i` at bit `63 − i % 64` of word
+    /// `i / 64` (the last 18 bits of the third word zero).
+    #[inline]
+    pub(crate) fn words(&self) -> [u64; 3] {
+        [self.words[0], self.words[1], self.words[2]]
+    }
+
     /// The first 91 bits (payload and CRC), as a 91-bit word.
     pub fn message(&self) -> u128 {
         (u128::from(self.words[0]) << 27) | u128::from(self.words[1] >> 37)

@@ -262,6 +262,23 @@ pub fn whole_message_slot() -> (Vec<f32>, Payload) {
     (s, p[0])
 }
 
+/// A slot whose one signal, `K1ABC W9XYZ +05` at −20 dB, the whole-message
+/// kind would take for `RRR`, `RR73` or `73` of the same calls without its
+/// rival check, and the pair kind decodes (with the pair in its list);
+/// also returns its payload.
+pub fn report_slot() -> (Vec<f32>, Payload) {
+    let (s, p) = slot(
+        &[Signal {
+            message: "K1ABC W9XYZ +05",
+            base_hz: 1_234.5,
+            dt: 0.21,
+            snr_db: -20.0,
+        }],
+        6,
+    );
+    (s, p[0])
+}
+
 /// Caller-owned decoder buffers on the heap.
 pub struct Work {
     front: Box<FrontEnd>,

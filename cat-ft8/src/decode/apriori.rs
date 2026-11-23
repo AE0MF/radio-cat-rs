@@ -29,7 +29,9 @@
 //! CRC, is a plain standard message (no hashed call, no `/R`, not `R` with
 //! a grid) and lies within the kind's distance of the hard decisions over
 //! all 174 bits is a decode. A whole-message hypothesis needs no search:
-//! its codeword's distance is tested. An a-priori decode is listed as a
+//! its codeword's distance is tested, and with [`ApConfig::HOST`] it must
+//! also be nearer the soft bits than every other message of the same two
+//! calls ([`ApConfig::full_rival`]). An a-priori decode is listed as a
 //! tier-2 decode: it is subtracted before a later pass only
 //! once a decode that relies on no hypothesis confirms it.
 //!
@@ -202,6 +204,12 @@ pub struct KindRule {
     pub min_score: i32,
 }
 
+/// [`ApConfig::HOST`]'s rival margin of a whole message
+/// ([`ApConfig::full_rival`]), in mean magnitudes of the soft bits: on the
+/// development data every margin from 0 to 12 left no false decode, and 0
+/// kept the most.
+const FULL_RIVAL_HOST: f32 = 0.0;
+
 /// A-priori decoding's settings, given with the hints to the hinted entry
 /// points. [`ApConfig::HOST`] is the setting the host presets were
 /// measured with.
@@ -220,6 +228,11 @@ pub struct ApConfig {
     /// tried: the share of the 58 data symbols whose hard-decided tone is
     /// the commonest one (1 or more: no test).
     pub max_purity: f32,
+    /// The whole-message kind's rival check: a whole message is a decode
+    /// only if every other message of the same two calls is farther from
+    /// the soft bits, in soft distance, by more than this multiple of their
+    /// mean magnitude (`None`: no check).
+    pub full_rival: Option<f32>,
     /// Measurement-only modes (the `profile` feature; UNSTABLE).
     #[cfg(feature = "profile")]
     #[doc(hidden)]
@@ -235,8 +248,10 @@ impl ApConfig {
     /// bits at most 44 ([`Kind::Full`]), 46 ([`Kind::Qso`]), 44
     /// ([`Kind::Pair`]), 36 ([`Kind::Own`]) and 37 ([`Kind::Cq`]);
     /// agreement at least 0.4 (pairs: 0.7, the best 2); a sync score of at
-    /// least 3 700 for [`Kind::Own`] and [`Kind::Cq`]. A decode is not
-    /// subtracted before it is confirmed.
+    /// least 3 700 for [`Kind::Own`] and [`Kind::Cq`]; a whole message only
+    /// if its soft distance is less than that of every other message of
+    /// its two calls (margin 0). A decode is not subtracted before it is
+    /// confirmed.
     pub const HOST: ApConfig = ApConfig {
         rules: [
             KindRule {
@@ -274,6 +289,7 @@ impl ApConfig {
         rounds: 30,
         top: 2,
         max_purity: 0.5,
+        full_rival: Some(FULL_RIVAL_HOST),
         #[cfg(feature = "profile")]
         measure: Measure::HOST,
     };
@@ -297,8 +313,8 @@ impl ApConfig {
 
     /// A starting point for measurement: `limits` on candidates of rank
     /// below `max_rank` (every kind), the first attempt's soft bits, the
-    /// distance over the bits not fixed, no agreement, purity or score
-    /// test.
+    /// distance over the bits not fixed, no agreement, purity, score or
+    /// rival test.
     #[cfg(feature = "profile")]
     #[doc(hidden)]
     pub const fn new(max_rank: u16, limits: [u8; KINDS]) -> Self {
@@ -322,6 +338,7 @@ impl ApConfig {
             rounds: 30,
             top: 2,
             max_purity: 2.0,
+            full_rival: None,
             measure: Measure {
                 soft: SoftBits::First,
                 total: false,
@@ -463,6 +480,7 @@ mod tests {
         );
         assert_eq!(h.rule(Kind::Own).min_score, 3_700);
         assert_eq!((h.scale, h.max_purity, h.top, h.rounds), (3.0, 0.5, 2, 30));
+        assert_eq!(h.full_rival, Some(FULL_RIVAL_HOST));
         assert!(h.total() && !h.subtract());
     }
 }

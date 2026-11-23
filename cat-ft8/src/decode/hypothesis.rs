@@ -13,8 +13,8 @@
 // limitations under the License.
 
 //! A-priori decoding's internals ([`super::apriori`]): the hypotheses,
-//! their agreement with the soft bits, the tone purity and the distances.
-//! Crate-private; public with the `profile`
+//! their agreement with the soft bits, the tone purity, the distances and
+//! the whole-message rival check. Crate-private; public with the `profile`
 //! feature for the measurement benches only (UNSTABLE).
 
 #[cfg(feature = "profile")]
@@ -52,6 +52,10 @@ pub enum Trace {
     Agreement,
     /// The candidate's tone purity, in hundredths.
     Purity,
+    /// A whole message's rival margin ([`full_rival`]), in quarters of the
+    /// mean magnitude, plus 128, within 0–255 (the exact check runs even
+    /// with [`ApConfig::full_rival`] off).
+    RivalMargin,
 }
 
 /// [`ApConfig`]'s measurement-only modes (the `profile` feature).
@@ -94,7 +98,7 @@ impl Measure {
 /// first, 1 amplitude, 2 last, 3 amplitude then first), `aptot` total
 /// distance (0/1), `apsub` subtraction (0/1), `apq` the two-call kind's
 /// rank limit, `apmp` purity limit, `aptr` trace (0 rounds, 1 agreement, 2
-/// purity).
+/// purity, 3 rival margin), `apfr` the rival margin or `off`.
 #[cfg(feature = "profile")]
 pub fn apply_setting(
     ap: &mut Option<ApConfig>,
@@ -138,7 +142,9 @@ pub fn apply_setting(
         _ => {
             let a = match key {
                 "aps0" | "apg" | "aps" | "apr" | "apt" | "apso" | "aptot" | "apsub" | "apq"
-                | "apmp" | "aptr" => ap.as_mut().ok_or("an a-priori setting needs ap= first")?,
+                | "apmp" | "aptr" | "apfr" => {
+                    ap.as_mut().ok_or("an a-priori setting needs ap= first")?
+                }
                 _ => return Ok(false),
             };
             match key {
@@ -175,10 +181,17 @@ pub fn apply_setting(
                         "0" => Trace::Rounds,
                         "1" => Trace::Agreement,
                         "2" => Trace::Purity,
-                        _ => return Err("aptr is 0, 1 or 2"),
+                        "3" => Trace::RivalMargin,
+                        _ => return Err("aptr is 0, 1, 2 or 3"),
                     }
                 }
-                _ => unreachable!(),
+                _ => {
+                    a.full_rival = if value == "off" {
+                        None
+                    } else {
+                        Some(num(value)?)
+                    }
+                }
             }
         }
     }
@@ -308,6 +321,153 @@ pub fn full_distance(llr: &[f32; N], payload: u128) -> u32 {
         d += u32::from(cw.bit(i) != u8::from(l < 0.0));
     }
     d
+}
+
+/// The rivals of a whole message `payload` and their codewords' bits
+/// against `llr`'s hard decisions (a soft bit of exactly 0 decided 0). The
+/// rivals are every other payload with the same first 58 and last 3 bits
+/// (`c28 r1 c28 r1` and `i3`) whose `R1 g15` unpacks, that is whose `g15`
+/// is not `MAXGRID4`: grids, `R` grids, reports, `R` reports, the blank
+/// third field and the other whole messages (65 533 of them). They
+/// include payloads no station sends that print as W does (`R1` set with
+/// `RRR`, `RR73` or `73`) or as another rival (`g15` aliases of reports
+/// and locators): one of them nearer than W refuses it, which can only
+/// remove a decode, never add one.
+///
+/// The codewords of those payloads differ from `payload`'s by a linear map
+/// of the 16 `R1 g15` bits (the CRC and the code are linear), so the rivals
+/// are walked in Gray-code order, each one difference codeword away from
+/// the last: 17 encodings, no table, no heap. The first 58 codeword bits
+/// (the systematic `c28 r1 c28 r1`) are the same in every rival and in
+/// `payload`.
+struct Rivals<'l> {
+    llr: &'l [f32; N],
+    /// `payload`'s codeword XOR the hard decisions.
+    base: [u64; 3],
+    /// The codeword differences of the 16 `R1 g15` bits.
+    step: [[u64; 3]; 16],
+    /// `payload`'s `R1 g15`.
+    third: u32,
+}
+
+/// The first 58 bits of word 0: the call fields, the same in every rival.
+const CALLS: u64 = !0 << 6;
+
+impl<'l> Rivals<'l> {
+    fn new(llr: &'l [f32; N], payload: u128) -> Self {
+        let mut hard = [0u64; 3];
+        for (i, &l) in llr.iter().enumerate() {
+            hard[i / 64] |= u64::from(l < 0.0) << (63 - i % 64);
+        }
+        let words = |p: u128| {
+            let p = Payload::from_bits(p & ((1 << 77) - 1)).unwrap_or(Payload::ZERO);
+            ldpc::encode(crc::append_crc(&p)).words()
+        };
+        let c = words(payload);
+        let mut base = [0u64; 3];
+        for w in 0..3 {
+            base[w] = c[w] ^ hard[w];
+        }
+        let mut step = [[0u64; 3]; 16];
+        for (j, g) in step.iter_mut().enumerate() {
+            let r = words(payload ^ (1u128 << (3 + j)));
+            for w in 0..3 {
+                g[w] = r[w] ^ c[w];
+            }
+            debug_assert_eq!(g[0] & CALLS, 0);
+        }
+        Rivals {
+            llr,
+            base,
+            step,
+            third: ((payload >> 3) & 0xffff) as u32,
+        }
+    }
+
+    /// Σ |llr_i| over the bits set in `d`, from word `from`'s bits `mask`
+    /// on, in bit order, added to `s`; `None` as soon as the sum passes
+    /// `stop` (the full sum would then be past it too: every term is at
+    /// least 0, and `f32` addition of a non-negative term never lowers a
+    /// sum).
+    #[inline(always)]
+    fn sum(&self, d: &[u64; 3], mask: u64, mut s: f32, stop: f32) -> Option<f32> {
+        for (k, &word) in d.iter().enumerate() {
+            let mut w = if k == 0 { word & mask } else { word };
+            while w != 0 {
+                let t = w.leading_zeros() as usize;
+                let l = self.llr[64 * k + t];
+                s += if l < 0.0 { -l } else { l };
+                if s > stop {
+                    return None;
+                }
+                w ^= (1u64 << 63) >> t;
+            }
+        }
+        Some(s)
+    }
+
+    /// Calls `f` with each rival's difference words, in Gray-code order,
+    /// until it returns true; whether it did.
+    #[inline(always)]
+    fn any(&self, mut f: impl FnMut(&[u64; 3]) -> bool) -> bool {
+        let mut d = self.base;
+        let mut x = 0u32;
+        for t in 1u32..1 << 16 {
+            let j = t.trailing_zeros() as usize;
+            x ^= 1 << j;
+            for (dw, sw) in d.iter_mut().zip(&self.step[j]) {
+                *dw ^= sw;
+            }
+            if (self.third ^ x) & 0x7fff == MAXGRID4 {
+                continue;
+            }
+            if f(&d) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// The rival check's decision: whether some rival of the whole message
+/// `payload` has a soft distance from `llr` at most `D(payload) + slack`,
+/// D the soft distance of a payload's codeword (the sum of `|llr_i|`, in
+/// bit order, over the bits where it differs from the hard decisions).
+/// The threshold is set before the walk; a rival's sum stops at the first
+/// bit that takes it past the threshold, and the walk at the first rival
+/// at or under it. The call fields' bits, the same in every rival, are
+/// summed once and every sum continues from there, so each rival's sum is
+/// the same additions in the same order as [`full_rival`]'s: with
+/// `slack` 0 the answer is `full_rival`'s `rival <= own` exactly.
+pub fn rival_within(llr: &[f32; N], payload: u128, slack: f32) -> bool {
+    let r = Rivals::new(llr, payload);
+    let own = r
+        .sum(&r.base, !0, 0.0, f32::INFINITY)
+        .unwrap_or(f32::INFINITY);
+    let stop = own + slack;
+    let calls = r
+        .sum(&[r.base[0] & CALLS, 0, 0], !0, 0.0, f32::INFINITY)
+        .unwrap_or(f32::INFINITY);
+    r.any(|d| r.sum(d, !CALLS, calls, stop).is_some())
+}
+
+/// The rival check measured: `(D(payload), least D(rival))` (see
+/// [`rival_within`]), the least exact. Measurement only (the trace of the
+/// rival margin); the decoder takes [`rival_within`].
+#[cfg(any(test, feature = "profile"))]
+pub fn full_rival(llr: &[f32; N], payload: u128) -> (f32, f32) {
+    let r = Rivals::new(llr, payload);
+    let own = r
+        .sum(&r.base, !0, 0.0, f32::INFINITY)
+        .unwrap_or(f32::INFINITY);
+    let mut best = f32::INFINITY;
+    r.any(|d| {
+        if let Some(s) = r.sum(d, !0, 0.0, best) {
+            best = best.min(s);
+        }
+        false
+    });
+    (own, best)
 }
 
 /// Whether a decoded payload may be an a-priori decode: a plain standard
@@ -655,5 +815,69 @@ mod tests {
         };
         assert_eq!(f.tested(false), 30);
         assert_eq!(f.tested(true), 37);
+    }
+
+    /// D(payload) by direct encoding, in bit order (as [`full_rival`]).
+    fn soft_distance(llr: &[f32; N], payload: u128) -> f32 {
+        let cw = ldpc::encode(crc::append_crc(&Payload::from_bits(payload).unwrap()));
+        let mut s = 0.0f32;
+        for (i, &l) in llr.iter().enumerate() {
+            if cw.bit(i) != u8::from(l < 0.0) {
+                s += if l < 0.0 { -l } else { l };
+            }
+        }
+        s
+    }
+
+    /// Soft bits of `payload`'s codeword with a fixed pseudo-random spread
+    /// of magnitudes and `flips` hard errors (a deterministic generator).
+    fn noisy_llr(payload: u128, flips: usize, seed: u64) -> [f32; N] {
+        let mut llr = codeword_llr(payload, 1.0);
+        let mut x = seed;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for l in llr.iter_mut() {
+            *l *= 0.25 + (next() % 1000) as f32 / 400.0;
+        }
+        for _ in 0..flips {
+            let i = (next() % N as u64) as usize;
+            llr[i] = -llr[i];
+        }
+        llr
+    }
+
+    #[test]
+    fn full_rival_is_the_least_over_every_other_third_field() {
+        let own = call("K1ABC").unwrap();
+        let other = call("W9XYZ").unwrap();
+        let w = full_payloads(own, other)[0];
+        let base = w & !(0xffff << 3);
+        for (flips, seed) in [(0, 1), (30, 2), (60, 3)] {
+            let llr = noisy_llr(packed("K1ABC W9XYZ R-07"), flips, seed);
+            let (d, rival) = full_rival(&llr, w);
+            assert_eq!(d.to_bits(), soft_distance(&llr, w).to_bits());
+            // Every R1 g15 but W's own and the one that does not unpack.
+            let mut best = f32::INFINITY;
+            let mut n = 0;
+            for t in 0..1u128 << 16 {
+                let p = base | (t << 3);
+                if p == w || t & 0x7fff == u128::from(MAXGRID4) {
+                    continue;
+                }
+                n += 1;
+                best = best.min(soft_distance(&llr, p));
+            }
+            assert_eq!(n, 65_533);
+            assert_eq!(rival.to_bits(), best.to_bits(), "{flips}");
+        }
+        // The transmitted message is the nearest rival when it was sent.
+        let sent = packed("K1ABC W9XYZ R-07");
+        let llr = noisy_llr(sent, 20, 9);
+        assert_eq!(full_rival(&llr, w).1, soft_distance(&llr, sent));
+        assert!(full_rival(&llr, sent).1 > soft_distance(&llr, sent));
     }
 }

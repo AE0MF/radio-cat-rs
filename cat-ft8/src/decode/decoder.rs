@@ -1542,7 +1542,7 @@ impl<'a> Decoder<'a> {
                         let rounds = match ap.trace() {
                             Trace::Agreement => (f.agree.max(0.0) * 100.0 + 0.5) as u8,
                             Trace::Purity => (hypothesis::tone_purity(llr) * 100.0 + 0.5) as u8,
-                            Trace::Rounds => f.rounds,
+                            Trace::Rounds | Trace::RivalMargin => f.rounds,
                         };
                         Ok(BpDecode {
                             payload: f.payload,
@@ -2114,10 +2114,13 @@ measurement_pub! {
 /// A-priori decoding of one failed candidate on soft bits `llr`, with
 /// `hints` and `ap`: the kinds in the order tried (qso, full, pair, own, cq), each
 /// its hypotheses' best admissible codeword; the first kind whose best is
-/// within its limit is the decode. Nothing on a candidate above the purity
-/// limit. With `seen`, every enabled kind's best is reported to it
-/// whatever its limit and every kind runs (the empty-slot count); the
-/// result is then the decoder's as without it. Generic over `seen` so that, unused, it is
+/// within its limit (and, for a whole message, passes
+/// [`ApConfig::full_rival`]'s check) is the decode. Nothing on a candidate
+/// above the purity limit. With `seen`, every
+/// enabled kind's best is reported to it whatever its limit and every
+/// kind runs (the empty-slot count); the result is then the decoder's as
+/// without it, except that the rival check is not run (the count is of
+/// the codewords before it). Generic over `seen` so that, unused, it is
 /// not compiled at all. Public with the `profile` feature only.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
@@ -2134,7 +2137,8 @@ fn apriori_decode<S: FnMut(&Found) + ?Sized>(
     if hypothesis::tone_purity(llr) > ap.max_purity {
         return None;
     }
-    let level = ap.scale * hypothesis::mean_magnitude(llr);
+    let m = hypothesis::mean_magnitude(llr);
+    let level = ap.scale * m;
     let calibrating = seen.is_some();
     let total = ap.total();
     let mut out: Option<Found> = None;
@@ -2257,6 +2261,22 @@ fn apriori_decode<S: FnMut(&Found) + ?Sized>(
         }
         if let Some(f) = best {
             if out.is_none() && f.tested(total) <= u32::from(r.limit) {
+                #[cfg(feature = "profile")]
+                let mut f = f;
+                // The rival check of a whole message: not in the empty-slot
+                // count (`seen`), which counts every codeword before it.
+                if kind == Kind::Full && !calibrating {
+                    #[cfg(feature = "profile")]
+                    if ap.trace() == Trace::RivalMargin {
+                        let (own, rival) = hypothesis::full_rival(llr, f.payload.bits());
+                        f.rounds = ((rival - own) / m * 4.0 + 128.5) as u8;
+                    }
+                    if let Some(delta) = ap.full_rival {
+                        if hypothesis::rival_within(llr, f.payload.bits(), delta * m) {
+                            continue;
+                        }
+                    }
+                }
                 out = Some(f);
                 if !calibrating {
                     break;

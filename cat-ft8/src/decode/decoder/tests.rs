@@ -2682,3 +2682,233 @@ fn order_2s_pair_comes_first_and_order_1_follows() {
     assert_eq!(got((one, 31), None), Some((bits(one), 31, true)));
     assert_eq!(got((one ^ 1, 3), None), None);
 }
+
+/// Soft bits of `text`'s codeword at magnitude 2, except that more than
+/// half of the bits where it differs from `w`'s codeword are weak (0.2) and
+/// decided as `w`'s, and some others (every third) are wrong for both, to
+/// a distance of 40 from `w`'s codeword: the shape of the development
+/// data's two false whole-message decodes.
+fn confused_llr(text: &str, w: u128) -> ([f32; N], u128) {
+    use crate::message::pack;
+    let sent = pack(text, &mut NoHashes).unwrap();
+    let cw_sent = crate::ldpc::encode(crate::crc::append_crc(&sent));
+    let cw_w = crate::ldpc::encode(crate::crc::append_crc(&Payload::from_bits(w).unwrap()));
+    let differ: Vec<usize> = (0..N).filter(|&i| cw_sent.bit(i) != cw_w.bit(i)).collect();
+    let k = differ.len() / 2 + 2;
+    assert!(differ.len() - k < 30, "{}", differ.len());
+    let mut llr = [0.0f32; N];
+    for (i, l) in llr.iter_mut().enumerate() {
+        *l = if cw_sent.bit(i) == 1 { -2.0 } else { 2.0 };
+    }
+    for &i in &differ[..k] {
+        llr[i] = if cw_w.bit(i) == 1 { -0.2 } else { 0.2 };
+    }
+    let both: Vec<usize> = (0..N)
+        .filter(|i| !differ.contains(i) && i % 3 == 0)
+        .collect();
+    for &i in &both[..40 - (differ.len() - k)] {
+        llr[i] = if cw_sent.bit(i) == 1 { 1.0 } else { -1.0 };
+    }
+    (llr, sent.bits())
+}
+
+/// The whole-message kind alone, with `ap`, on `llr`.
+fn whole_only(llr: &[f32; N], ap: &ApConfig) -> Option<Found> {
+    let own = DecodeHints::call("K1ABC").unwrap();
+    let other = DecodeHints::call("W9XYZ").unwrap();
+    let hints = DecodeHints {
+        kinds: Kind::Full.bit(),
+        own: Some(own),
+        other: Some(other),
+        pairs: &[],
+    };
+    let mut work = Box::new(Work::new());
+    apriori_decode(
+        llr,
+        0,
+        0,
+        &hints,
+        ap,
+        CheckRule::SumProduct,
+        &mut work,
+        NOT_SEEN,
+    )
+}
+
+/// The two false whole-message decodes of the development data: a
+/// candidate that carries a report (or a grid) with the QSO's two calls,
+/// where `RRR`'s codeword is within the whole-message limit of the hard
+/// decisions because the bits that tell the two apart are weak. The rival
+/// check finds the report nearer in soft distance and refuses `RRR`.
+#[test]
+fn whole_message_loses_to_a_nearer_report_of_the_same_calls() {
+    let own = DecodeHints::call("K1ABC").unwrap();
+    let other = DecodeHints::call("W9XYZ").unwrap();
+    let rrr = hypothesis::full_payloads(own, other)[0];
+    for sent_text in ["K1ABC W9XYZ +05", "K1ABC W9XYZ QG58"] {
+        let (llr, sent) = confused_llr(sent_text, rrr);
+        assert_eq!(hypothesis::full_distance(&llr, rrr), 40);
+        assert!(hypothesis::full_distance(&llr, sent) > 40);
+        let unchecked = ApConfig {
+            full_rival: None,
+            ..ApConfig::HOST
+        };
+        // Without the check the whole message is accepted: the confusion.
+        let f = whole_only(&llr, &unchecked).expect("RRR within the limit");
+        assert_eq!(
+            (f.kind, f.payload.bits(), f.distance),
+            (Kind::Full, rrr, 40)
+        );
+        // The host settings refuse it: the sent message is the nearer rival.
+        let (d_rrr, d_rival) = hypothesis::full_rival(&llr, rrr);
+        assert!(d_rival < d_rrr, "{sent_text}: {d_rival} {d_rrr}");
+        assert!(hypothesis::rival_within(&llr, rrr, 0.0));
+        assert!(whole_only(&llr, &ApConfig::HOST).is_none(), "{sent_text}");
+        // A margin's trace: the margin in quarters of the mean magnitude.
+        #[cfg(feature = "profile")]
+        {
+            let mut traced = unchecked;
+            traced.measure.trace = Trace::RivalMargin;
+            let m = hypothesis::mean_magnitude(&llr);
+            let t = whole_only(&llr, &traced).unwrap().rounds;
+            assert_eq!(t, ((d_rival - d_rrr) / m * 4.0 + 128.5) as u8);
+        }
+    }
+    // A clean RRR passes the check.
+    let cw = crate::ldpc::encode(crate::crc::append_crc(&Payload::from_bits(rrr).unwrap()));
+    let mut clean = [0.0f32; N];
+    for (i, x) in clean.iter_mut().enumerate() {
+        *x = if cw.bit(i) == 1 { -2.0 } else { 2.0 };
+    }
+    let f = whole_only(&clean, &ApConfig::HOST).expect("a clean whole message");
+    assert_eq!((f.payload.bits(), f.distance), (rrr, 0));
+}
+
+/// The rival check's margin δ at its boundary: a whole message whose
+/// nearest rival is exactly δ mean magnitudes farther is refused, and one
+/// whose nearest rival is farther than that is accepted.
+#[test]
+fn a_rival_margin_equal_to_delta_is_refused() {
+    use crate::message::MAXGRID4;
+    let own = DecodeHints::call("K1ABC").unwrap();
+    let other = DecodeHints::call("W9XYZ").unwrap();
+    let rr73 = hypothesis::full_payloads(own, other)[1];
+    let cw = crate::ldpc::encode(crate::crc::append_crc(&Payload::from_bits(rr73).unwrap()));
+    // RR73's codeword, every soft bit of magnitude 1 (mean magnitude 1, and
+    // every soft distance an integer, exact in `f32`), with hard errors on
+    // the bits that make the nearest rival `gap` farther than RR73.
+    let llr_at = |flips: &[usize]| {
+        let mut llr = [0.0f32; N];
+        for (i, l) in llr.iter_mut().enumerate() {
+            *l = if cw.bit(i) == 1 { -1.0 } else { 1.0 };
+        }
+        for &i in flips {
+            llr[i] = -llr[i];
+        }
+        llr
+    };
+    // The nearest rival of the clean codeword and the bits where it differs.
+    let clean = llr_at(&[]);
+    let (d0, r0) = hypothesis::full_rival(&clean, rr73);
+    assert_eq!(d0, 0.0);
+    // Flip bits toward that rival until its margin is 2: find a rival at
+    // `r0` and flip (r0 − 2) / 2 bits where it differs from RR73.
+    let mut nearest = None;
+    let base = rr73 & !(0xffff << 3);
+    for t in 0..1u128 << 16 {
+        let p = base | (t << 3);
+        if p == rr73 || t & 0x7fff == u128::from(MAXGRID4) {
+            continue;
+        }
+        if hypothesis::full_distance(&clean, p) as f32 == r0 {
+            nearest = Some(p);
+            break;
+        }
+    }
+    let rival = nearest.unwrap();
+    let rcw = crate::ldpc::encode(crate::crc::append_crc(&Payload::from_bits(rival).unwrap()));
+    let differ: Vec<usize> = (0..N).filter(|&i| cw.bit(i) != rcw.bit(i)).collect();
+    let k = (differ.len() - 2) / 2;
+    let llr = llr_at(&differ[..k]);
+    let (d, r) = hypothesis::full_rival(&llr, rr73);
+    assert_eq!((d, r - d), (k as f32, 2.0), "{}", differ.len());
+    assert_eq!(hypothesis::mean_magnitude(&llr), 1.0);
+    assert!(d <= 44.0);
+    let with = |delta: f32| {
+        let ap = ApConfig {
+            full_rival: Some(delta),
+            ..ApConfig::HOST
+        };
+        whole_only(&llr, &ap).map(|f| f.payload.bits())
+    };
+    for (delta, accepted) in [
+        (0.0, true),
+        (1.0, true),
+        (1.99, true),
+        (2.0, false),
+        (3.0, false),
+    ] {
+        assert_eq!(with(delta) == Some(rr73), accepted, "δ {delta}");
+        assert_eq!(
+            hypothesis::rival_within(&llr, rr73, delta),
+            !accepted,
+            "δ {delta}"
+        );
+    }
+    // A tie (margin 0) is refused at δ 0.
+    let tie = llr_at(&differ[..differ.len() / 2]);
+    if differ.len() % 2 == 0 {
+        let (d, r) = hypothesis::full_rival(&tie, rr73);
+        assert_eq!(r, d);
+        assert!(hypothesis::rival_within(&tie, rr73, 0.0));
+        assert!(whole_only(&tie, &ApConfig::HOST).is_none());
+    }
+}
+
+/// The decision equals the exact least distance's on noisy soft bits, for
+/// every slack tried.
+#[test]
+fn the_rival_decision_is_the_exact_minimums() {
+    let own = DecodeHints::call("K1ABC").unwrap();
+    let other = DecodeHints::call("W9XYZ").unwrap();
+    let mut x = 0x2545_f491_4f6c_dd1du64;
+    let mut next = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    for (t, text) in [
+        "K1ABC W9XYZ RRR",
+        "K1ABC W9XYZ RR73",
+        "K1ABC W9XYZ R-07",
+        "K1ABC W9XYZ EN37",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let sent = crate::message::pack(text, &mut NoHashes).unwrap();
+        let cw = crate::ldpc::encode(crate::crc::append_crc(&sent));
+        for trial in 0..6 {
+            let mut llr = [0.0f32; N];
+            for (i, l) in llr.iter_mut().enumerate() {
+                let m = 0.05 + (next() % 1000) as f32 / 500.0;
+                *l = if cw.bit(i) == 1 { -m } else { m };
+            }
+            for _ in 0..(trial * 8) {
+                let i = (next() % N as u64) as usize;
+                llr[i] = -llr[i];
+            }
+            for w in hypothesis::full_payloads(own, other) {
+                let (d, r) = hypothesis::full_rival(&llr, w);
+                for slack in [0.0f32, 0.5, 2.0, 8.0] {
+                    assert_eq!(
+                        hypothesis::rival_within(&llr, w, slack),
+                        r <= d + slack,
+                        "{t} {trial} {slack}"
+                    );
+                }
+            }
+        }
+    }
+}

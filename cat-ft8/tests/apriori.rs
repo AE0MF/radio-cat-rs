@@ -192,6 +192,36 @@ fn a_whole_message_needs_the_qso_search_to_agree() {
 }
 
 #[test]
+fn the_rival_check_refuses_a_whole_message_and_the_pair_kind_finds_the_report() {
+    // `K1ABC W9XYZ +05`: without the check the whole-message kind takes it
+    // for one of RRR, RR73 or 73 (a false decode); with it that whole
+    // message is refused, and the pair kind, tried after it, decodes the
+    // report that was sent.
+    let (s, sent) = report_slot();
+    let (own, other) = calls();
+    let pairs = [[own, other]];
+    let h = DecodeHints {
+        kinds: Kind::Full.bit() | Kind::Pair.bit(),
+        own: Some(own),
+        other: Some(other),
+        pairs: &pairs,
+    };
+    assert!(run(&s, None).0.iter().all(|d| d.0 != sent.bits()));
+    let unchecked = ApConfig {
+        full_rival: None,
+        ..ApConfig::HOST
+    };
+    let got = run(&s, Some((&h, &unchecked)));
+    assert_eq!(got.0.len(), 1);
+    assert_ne!(got.0[0].0, sent.bits());
+    assert_eq!(got.0[0].9, Some(Kind::Full));
+    let got = run(&s, Some((&h, &ApConfig::HOST)));
+    assert_eq!(got.0.len(), 1);
+    assert_eq!(got.0[0].0, sent.bits());
+    assert_eq!(got.0[0].9, Some(Kind::Pair));
+}
+
+#[test]
 fn hinted_pass_one_fed_in_blocks_then_hinted_further_passes_equal_decode_passes_hinted() {
     // The streaming form: pass 1 fed as `i16` blocks and its candidates
     // decoded with `decode_candidate_hinted`, then
