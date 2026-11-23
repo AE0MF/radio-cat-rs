@@ -4155,6 +4155,74 @@ settings; nothing was re-chosen.
   emulated instructions without hints −0.003%. No FMA and no `f64`
   helper in either.
 
+### Amendment: the whole-message kind's rival check (2026-11-22)
+
+Run once on N2's acceptance data (development data now, see "Freeze
+point"), C made 2 false decodes under H on `snsa2`, both of the
+whole-message kind at tested distance 44 (its limit): `OWN OTHER RRR`
+on slots that sent the same two calls with `+05` (`masked`) and with a
+grid (`sweep`). M made none. The 4-bit margin over the two-call search
+did not stop either: that search had not found the transmitted message.
+The maintainer chose to tighten the whole-message kind, choose the new
+parameter on development data, and then freeze. This amendment is fixed
+before any figure of the changed decoder exists.
+
+**The change.** Only the whole-message kind (`full`) changes; the other
+kinds, their order and every other setting stay as fixed above.
+- **Rival check.** When the whole-message kind's best codeword W (own
+  call, other call and `RRR`, `RR73` or `73`) passes its distance limit
+  and the 4-bit margin, it is compared with every other message of the
+  same two calls: the same `c28 r1 c28 r1` and `i3`, any other `R1 g15`
+  that unpacks (grids, `R` grids, reports, `R` reports, the blank third
+  field and the other two whole messages; 65 533 payloads, all
+  enumerated). The metric is the soft distance from the candidate's
+  soft bits (the same amplitude soft bits the kind is tested on),
+  D(p) = Σ |llr_i| over the 174 bits where p's codeword differs from
+  the hard decisions (the maximum-likelihood order for these messages).
+  W is a decode only if min over the rivals of D(p) − D(W) > δ × m, m
+  the mean magnitude of the soft bits. The codewords of the same calls
+  differ by a linear map of the 16 `R1 g15` bits, so the 65 533 rivals
+  are walked in Gray-code order from 16 difference codewords, with no
+  table and no heap; the check runs only on a whole message that
+  would otherwise be accepted.
+- **Parameters.** δ on the grid {0, 1, 2, 3, 4, 5, 6, 8, 10, 12}; the
+  whole-message distance limit L on {44, 42, 40, 38, 36}, lowered only if
+  no δ on the grid meets the rule at L = 44.
+- **Not changed:** M (pair and cq) never runs the whole-message kind,
+  so its outputs do not depend on δ or L and must be byte-identical to
+  C's before this amendment; the same holds for the causal off-air hints
+  (pair and cq), with no hints, and for `small`.
+
+**The rule for choosing them, on development data only.** The data: the
+development sets of "What development data showed" (the bench blocks
+`main`, `cap1`, `cap2`, the corpus's seed-1 sets and its Watterson set,
+the 800 WAV slots, the development spread set; the off-air recording)
+and N2's acceptance data, all development data now: the bench block
+`snsa2`, corpus seed 102, `spread-a2`, `spread-a2x`, `spreadlow-a2` and
+N2's two off-air sessions. N1's acceptance sets are not used. `snsa2`
+is used for the choice: the freeze uses fresh acceptance data under
+unused names (`snsa3`, `snsa3e*`, seed 103, `spread-a3`, `spread-a3x`,
+`spreadlow-a3`, two new off-air sessions) as "Acceptance data"
+requires, so a set used to choose is never the one that judges.
+- A pair (δ, L) is admissible if it gives 0 false decodes by F1's rule
+  on every one of those sets under H and under M, host three passes and
+  host one pass.
+- Among the admissible pairs at the largest admissible L, δ is the one
+  with the largest H gain: the sum over those signal sets of gained −
+  lost against B, H, host three passes. Ties go to the larger δ.
+- Every grid point at L = 44 is run; a lower L only if none is
+  admissible there.
+- The empty-slot counts are not used to choose. The check and a lower
+  limit only remove whole-message decodes, so the whole-message kind's
+  count without the check (as counted, F 0, nearest 51 on half B) bounds
+  it; that count, n, M and the joint bound are reported again with the
+  choice.
+
+The chosen values and their figures are recorded with the freeze; the
+development bounds above are re-derived from C's records with the
+chosen values (G_dev, F_dev, S_dev and K_dev under H may change; under
+M they cannot).
+
 ### Implementation
 
 A clean branch from N2's merged tip; the prototypes' history is not
