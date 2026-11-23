@@ -246,10 +246,12 @@
 #[path = "../../tests/common/mod.rs"]
 mod common;
 
+mod apcal;
 mod ceiling;
 mod channel;
 mod compare;
 mod cost;
+mod hints;
 mod osd;
 mod osdcal;
 mod osdlater;
@@ -263,6 +265,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use cat_ft8::decode::apriori::ApConfig;
 use cat_ft8::decode::{
     Band, CheckRule, DecodeConfig, MultiSymbolConfig, Order2Config, HOST_DECODES, SMALL_DECODES,
 };
@@ -275,6 +278,10 @@ pub struct Setup {
     pub band: Band,
     pub config: DecodeConfig,
     pub decodes: usize,
+    /// A-priori hints the bench makes for each slot.
+    pub hints: hints::HintSpec,
+    /// A-priori settings, given with the hints.
+    pub ap: Option<ApConfig>,
 }
 
 impl Setup {
@@ -306,11 +313,15 @@ pub fn parse_config(spec: &str) -> Result<Setup, String> {
             band: Band::DEFAULT,
             config: DecodeConfig::HOST,
             decodes: HOST_DECODES,
+            hints: hints::HintSpec::default(),
+            ap: None,
         },
         Some("small") => Setup {
             band: Band::SMALL,
             config: DecodeConfig::SMALL,
             decodes: SMALL_DECODES,
+            hints: hints::HintSpec::default(),
+            ap: None,
         },
         other => {
             return Err(format!(
@@ -378,6 +389,27 @@ pub fn parse_config(spec: &str) -> Result<Setup, String> {
                 s.config
                     .with_multi_symbol(Some(MultiSymbolConfig::new(score, t2)))
             }
+            k if k.starts_with("ap") => {
+                match cat_ft8::decode::hypothesis::apply_setting(&mut s.ap, k, v) {
+                    Ok(true) => s.config,
+                    Ok(false) => return Err(format!("unknown setting {kv}")),
+                    Err(e) => return Err(format!("{kv}: {e}")),
+                }
+            }
+            "hr0" => {
+                s.hints.rank_from = num(v)? as u16;
+                s.config
+            }
+            "hk" => {
+                s.hints.kinds = u8::from_str_radix(v, 2).map_err(|_| format!("hk={v}: bits"))?;
+                s.config
+            }
+            "hp" => {
+                let (p, n) = v.split_once(':').ok_or("hp needs P:LEN")?;
+                s.hints.pair_p = p.parse().map_err(|_| format!("hp={v}"))?;
+                s.hints.pair_len = n.parse().map_err(|_| format!("hp={v}"))?;
+                s.config
+            }
             "lone" if v == "off" => s.config.with_lone_decode_min_snr(None),
             "lone" => s.config.with_lone_decode_min_snr(Some(num(v)? as f32)),
             "seg" | "drift" => s
@@ -385,6 +417,9 @@ pub fn parse_config(spec: &str) -> Result<Setup, String> {
                 .with_subtract(subtraction::merge_subtract(s.config.subtract, kv)?),
             _ => return Err(format!("unknown setting {k}")),
         };
+    }
+    if s.hints.kinds != 0 && s.ap.is_none() {
+        return Err("hk needs ap= (the a-priori settings)".into());
     }
     Ok(s)
 }
@@ -505,6 +540,18 @@ fn main() -> ExitCode {
                 osdlater::osd_later_sum(n, &files)
             })
             .map(|()| true),
+        (Some("apdbg"), Some(c), Some(w)) => match arg(3) {
+            Some(h) => apcal::ap_dbg(c, w, h).map(|()| true),
+            _ => Err("apdbg CONFIG WAV HINTS".into()),
+        },
+        (Some("apcal"), Some(c), Some(out)) => match arg(3) {
+            Some(prefix) => num(4, 0).and_then(|from| {
+                num(5, from).and_then(|to| {
+                    apcal::ap_cal(c, Path::new(out), prefix, from, to).map(|()| true)
+                })
+            }),
+            _ => Err("apcal CONFIG OUTFILE PREFIX FROM TO".into()),
+        },
         (Some("osdlater"), Some(c), Some(out)) => match arg(3) {
             Some(prefix) => num(4, 0).and_then(|from| {
                 num(5, from).and_then(|to| {

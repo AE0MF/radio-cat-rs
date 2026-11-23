@@ -87,7 +87,7 @@ pub fn slot_cost(
     runs: usize,
     block: &str,
 ) -> Result<(), String> {
-    use crate::record::decode_input;
+    use crate::record::decode_input_salted;
     let setups = [parse_config(spec_a)?, parse_config(spec_b)?];
     let slots = slots.clamp(1, 200);
     let input: Vec<Slot> = (0..slots)
@@ -101,7 +101,8 @@ pub fn slot_cost(
         let order = if r % 2 == 0 { [0, 1] } else { [1, 0] };
         for which in order {
             for (k, s) in input.iter().enumerate() {
-                let d = decode_input(&s.samples, s.skip, &s.sent, &setups[which]);
+                let salt = crate::hints::slot_salt("crowded", block, 400 + k);
+                let d = decode_input_salted(&s.samples, s.skip, &s.sent, &setups[which], salt);
                 let mut m: BTreeMap<String, f64> = d.seconds.into_iter().collect();
                 let total: f64 = m
                     .iter()

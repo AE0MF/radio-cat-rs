@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! `cat-ft8-decode FILE.wav [--config host|small[,passes=N][,osd=C:T[:T2]|off][,osd2=L:T2|off][,retry=N][,msd=S:T2|off][,lone=X|off]] [--raw] [--profile]`
+//! `cat-ft8-decode FILE.wav [--config host|small[,passes=N][,osd=C:T[:T2]|off][,osd2=L:T2|off][,retry=N][,msd=S:T2|off][,lone=X|off]] [--hints FILE] [--raw] [--profile]`
 //!
 //! Decodes one FT8 slot from a 12 kHz mono 16-bit WAV file and prints one
 //! JSON object per decode, in output format version 0 (see the crate docs,
@@ -45,6 +45,15 @@
 //! (`decode::DecodeConfig::lone_decode_min_snr`; `host` has −17, `small`
 //! runs one pass); `lone=off` always runs it. `--profile` adds per-pass keys when more than one
 //! pass is configured.
+//! `--hints FILE` (with `host` only) decodes with a-priori hints
+//! (`decode::apriori::DecodeHints`; lines `kinds BITS` (the five kinds'
+//! bits, `full` last), `own CALL`, `other CALL` and `pair A B`, where A may
+//! be `CQ`, every call a plain standard call; blank lines allowed, any
+//! other line an error) and the host presets' a-priori settings
+//! (`decode::apriori::ApConfig::HOST`, also `ap=host`, which needs
+//! `--hints`); an a-priori decode's line ends with `"ap": KIND`. Built
+//! with the `profile` feature it also takes the measurement settings
+//! (`decode::hypothesis::apply_setting`).
 //! Exit status 0 on success (with or without decodes), 1 on an error, 2 on
 //! a usage error.
 
@@ -55,6 +64,7 @@ use std::ops::ControlFlow;
 use std::process::ExitCode;
 use std::time::Instant;
 
+use cat_ft8::decode::apriori::{ApConfig, DecodeHints, CQ_C28, KINDS};
 use cat_ft8::decode::{
     Band, Candidate, CandidateScratch, Decode, DecodeConfig, DecodeList, Decoder, FrontEnd,
     MultiSymbolConfig, Order2Config, OsdConfig, PassEvent, PassReport, PassStep, PassesReport,
@@ -74,7 +84,7 @@ macro_rules! config_options {
 const USAGE: &str = concat!(
     "usage: cat-ft8-decode FILE.wav [--config host|small",
     config_options!(),
-    "] [--raw] [--profile]"
+    "] [--hints FILE] [--raw] [--profile]"
 );
 
 /// Calls remembered for hashed-call messages within the file.
@@ -88,6 +98,10 @@ struct Setup {
     config: DecodeConfig,
     band: Band,
     decodes: usize,
+    /// A-priori settings (with `--hints`).
+    ap: Option<ApConfig>,
+    /// Whether it may take hints (`host` only).
+    hints: bool,
 }
 
 /// The host configuration: 100–3100 Hz, sum-product, 128 decodes.
@@ -96,6 +110,8 @@ const HOST: Setup = Setup {
     config: DecodeConfig::HOST,
     band: Band::DEFAULT,
     decodes: HOST_DECODES,
+    ap: None,
+    hints: true,
 };
 
 /// The small-target configuration: 200–2900 Hz, min-sum, 64 decodes.
@@ -104,6 +120,8 @@ const SMALL: Setup = Setup {
     config: DecodeConfig::SMALL,
     band: Band::SMALL,
     decodes: SMALL_DECODES,
+    ap: None,
+    hints: false,
 };
 
 struct Args {
@@ -111,9 +129,12 @@ struct Args {
     setup: Setup,
     raw: bool,
     profile: bool,
+    /// A-priori hints file.
+    hints: Option<String>,
 }
 
 /// What the command line asks for.
+#[allow(clippy::large_enum_variant)]
 enum Parsed {
     Run(Args),
     Help,
@@ -126,11 +147,18 @@ fn parse() -> Result<Parsed, String> {
         setup: HOST,
         raw: false,
         profile: false,
+        hints: None,
     };
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--config" => a.setup = parse_config(it.next().as_deref())?,
             "--raw" => a.raw = true,
+            "--hints" => {
+                let f = it
+                    .next()
+                    .ok_or_else(|| format!("--hints needs a file\n{USAGE}"))?;
+                a.hints = Some(f);
+            }
             "--profile" => a.profile = true,
             "-h" | "--help" => return Ok(Parsed::Help),
             s if s.starts_with("--") => return Err(format!("unknown option {s}\n{USAGE}")),
@@ -140,6 +168,12 @@ fn parse() -> Result<Parsed, String> {
     }
     if a.path.is_empty() {
         return Err(USAGE.into());
+    }
+    if a.hints.is_some() && !a.setup.hints {
+        return Err(format!("--hints needs --config host\n{USAGE}"));
+    }
+    if a.setup.ap.is_some() && a.hints.is_none() {
+        return Err(format!("a-priori settings need --hints\n{USAGE}"));
     }
     Ok(Parsed::Run(a))
 }
@@ -215,6 +249,16 @@ fn parse_config(spec: Option<&str>) -> Result<Setup, String> {
                 let msd = MultiSymbolConfig::new(score, t2);
                 setup.config = setup.config.with_multi_symbol(Some(msd));
             }
+            #[cfg(not(feature = "profile"))]
+            Some(("ap", "host")) => setup.ap = Some(ApConfig::HOST),
+            #[cfg(feature = "profile")]
+            Some((k, v)) if k.starts_with("ap") => {
+                match cat_ft8::decode::hypothesis::apply_setting(&mut setup.ap, k, v) {
+                    Ok(true) => {}
+                    Ok(false) => return Err(bad()),
+                    Err(e) => return Err(format!("{kv}: {e}\n{USAGE}")),
+                }
+            }
             Some(("lone", "off")) => setup.config = setup.config.with_lone_decode_min_snr(None),
             Some(("lone", x)) => {
                 let x: f32 = x.parse().map_err(|_| bad())?;
@@ -288,7 +332,10 @@ fn tail_fields(d: &Decode, pass: u8) -> String {
         d.rounds,
         d.score(),
         if d.tier2() { ", \"tier2\": true" } else { "" }
-    )
+    ) + &match d.apriori() {
+        Some(k) => format!(", \"ap\": \"{}\"", k.name()),
+        None => String::new(),
+    }
 }
 
 /// One line for an unpacked decode.
@@ -471,6 +518,50 @@ fn profile_line(
     out
 }
 
+/// A hints file's contents.
+struct HintsFile {
+    kinds: u8,
+    own: Option<u32>,
+    other: Option<u32>,
+    pairs: Vec<[u32; 2]>,
+}
+
+/// Reads a hints file: `kinds BITS`, `own CALL`, `other CALL` and `pair A
+/// B` lines (A may be `CQ`), blank lines allowed; any other line, a call
+/// that is not a plain standard call or bits beyond the kinds' is an
+/// error naming the line.
+fn read_hints(path: &str) -> Result<HintsFile, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut h = HintsFile {
+        kinds: 0,
+        own: None,
+        other: None,
+        pairs: Vec::new(),
+    };
+    for (n, line) in text.lines().enumerate() {
+        let bad = |what: &str| format!("{path}:{}: {what}: {line:?}", n + 1);
+        let call = |c: &str| DecodeHints::call(c).ok_or_else(|| bad("not a plain standard call"));
+        let w: Vec<&str> = line.split_whitespace().collect();
+        match w.as_slice() {
+            [] => {}
+            ["kinds", b] => {
+                h.kinds = u8::from_str_radix(b, 2)
+                    .ok()
+                    .filter(|&k| k < 1 << KINDS)
+                    .ok_or_else(|| bad("kinds needs up to five bits"))?
+            }
+            ["own", c] => h.own = Some(call(c)?),
+            ["other", c] => h.other = Some(call(c)?),
+            ["pair", x, y] => {
+                let x = if *x == "CQ" { CQ_C28 } else { call(x)? };
+                h.pairs.push([x, call(y)?]);
+            }
+            _ => return Err(bad("not a hints line")),
+        }
+    }
+    Ok(h)
+}
+
 fn run(a: &Args) -> Result<(), String> {
     let t_read = Instant::now();
     let file = File::open(&a.path).map_err(|e| format!("{}: {e}", a.path))?;
@@ -522,7 +613,16 @@ fn run(a: &Args) -> Result<(), String> {
     let mut times = Times::default();
     let mut passes: Vec<PassReport> = Vec::new();
     let mut last = Instant::now();
-    let slot = decoder.decode_passes_staged(&mut audio, 0, &mut scratch, &mut list, |e| {
+    let store = a.hints.as_deref().map(read_hints).transpose()?;
+    let hints = store.as_ref().map(|h| DecodeHints {
+        kinds: h.kinds,
+        own: h.own,
+        other: h.other,
+        pairs: &h.pairs,
+    });
+    // `--hints` with no `ap=` setting: the host presets' settings.
+    let ap = a.setup.ap.unwrap_or(ApConfig::HOST);
+    let mut event = |e: PassEvent<'_>| {
         let now = Instant::now();
         match e {
             PassEvent::Step { pass, step } => times.add(pass, step, (now - last).as_secs_f64()),
@@ -531,7 +631,14 @@ fn run(a: &Args) -> Result<(), String> {
         }
         last = Instant::now();
         ControlFlow::Continue(())
-    });
+    };
+    // No hints: the plain decode, which compiles with no a-priori code.
+    let slot = match &hints {
+        Some(h) => {
+            decoder.decode_passes_hinted(&mut audio, 0, &mut scratch, &mut list, h, &ap, &mut event)
+        }
+        None => decoder.decode_passes_staged(&mut audio, 0, &mut scratch, &mut list, &mut event),
+    };
     let t = Instant::now();
     let mut lines = Vec::new();
     let mut table: CallTable<CALLS> = CallTable::new();
@@ -605,6 +712,8 @@ fn main() -> ExitCode {
             println!("  ,retry=N        a second attempt (amplitude soft bits) on those of each pass's first N candidates the first fails on; 0 turns it off");
             println!("  ,osd2=L:T2|off  order 2 in the second attempt's OSD over pairs of the L least reliable basis rows, second tier up to T2 bits (where OSD runs; the candidates here always have the audio); off turns it off");
             println!("  ,msd=S:T2|off   a third attempt (multi-symbol soft bits from the audio) on those the second fails on of sync score at least S, OSD-1's second tier up to T2 bits; off turns it off");
+            println!("  ,ap=host        with --hints: the host presets' a-priori settings (the default with --hints)");
+            println!("  --hints FILE    (host only) a-priori decoding with hints: lines kinds BITS, own CALL, other CALL, pair A B (A may be CQ)");
             println!("  --raw           also print decodes whose payload did not unpack");
             println!("  --profile       add one line of timings, memory and counts");
             return ExitCode::SUCCESS;

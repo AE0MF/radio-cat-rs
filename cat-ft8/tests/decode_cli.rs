@@ -428,6 +428,93 @@ fn short_files_are_partial_slots_and_long_files_use_the_first_slot() {
 }
 
 #[test]
+fn hints_add_a_priori_decodes_with_the_host_settings() {
+    let (s, _) = qso_slot();
+    let path = write("hints.wav", &s, 12_000);
+    let hints = temp("party.hints");
+    std::fs::write(
+        &hints,
+        "kinds 11111\nown K1ABC\nother W9XYZ\npair W9XYZ K1ABC\npair CQ K1ABC\n",
+    )
+    .unwrap();
+    let h = hints.to_str().unwrap();
+    let plain = lines(&decode_cmd(&path, &[]));
+    assert_eq!(plain.len(), 1);
+    assert_eq!(plain[0]["message"], "CQ G4ABC IO91");
+    assert!(plain[0].get("ap").is_none());
+    // The default settings with hints and `ap=host`.
+    let base = lines(&decode_cmd(&path, &["--hints", h]));
+    assert_eq!(
+        lines(&decode_cmd(
+            &path,
+            &["--config", "host,ap=host", "--hints", h]
+        )),
+        base
+    );
+    assert_eq!(base.len(), 2);
+    assert_eq!(base[0], plain[0]);
+    assert_eq!(base[1]["message"], "K1ABC W9XYZ -11");
+    assert_eq!(base[1]["ap"], "qso");
+    assert_eq!(base[1]["tier2"], true);
+    // Monitoring: the pair kind.
+    std::fs::write(&hints, "kinds 10100\npair K1ABC W9XYZ\n").unwrap();
+    let mon = lines(&decode_cmd(&path, &["--hints", h]));
+    assert_eq!(mon.len(), 2);
+    assert_eq!(mon[1]["message"], "K1ABC W9XYZ -11");
+    assert_eq!(mon[1]["ap"], "pair");
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_file(hints).unwrap();
+}
+
+#[test]
+fn hints_mistakes_are_errors() {
+    let (s, _) = qso_slot();
+    let path = write("hint-errors.wav", &s, 12_000);
+    let hints = temp("errors.hints");
+    let h = hints.to_str().unwrap().to_string();
+    let fail = |args: &[&str], code: i32, needle: &str| {
+        let out = decode_cmd(&path, args);
+        assert_eq!(out.status.code(), Some(code), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(needle), "{args:?}: {err}");
+    };
+    // Usage: `--hints` with no file, `ap=` with no `--hints`, hints with
+    // `small`.
+    fail(&["--hints"], 2, "--hints needs a file");
+    fail(&["--config", "host,ap=host"], 2, "need --hints");
+    std::fs::write(&hints, "kinds 10100\n").unwrap();
+    fail(
+        &["--config", "small", "--hints", &h],
+        2,
+        "--hints needs --config host",
+    );
+    // A hints file's lines: each mistake named with its line.
+    for (text, needle) in [
+        (
+            "kinds 11111\nown K1ABC/P\n",
+            ":2: not a plain standard call",
+        ),
+        ("kinds 11111\nother K1 ABC\n", ":2: not a hints line"),
+        ("pair CQ\n", ":1: not a hints line"),
+        ("pair K1ABC <W9XYZ>\n", ":1: not a plain standard call"),
+        ("kinds 111111\n", ":1: kinds needs up to five bits"),
+        (
+            "kinds 11111\n\nown K1ABC\nfreq 1500\n",
+            ":4: not a hints line",
+        ),
+    ] {
+        std::fs::write(&hints, text).unwrap();
+        fail(&["--hints", &h], 1, needle);
+    }
+    // Blank lines are allowed.
+    std::fs::write(&hints, "kinds 10100\n\npair CQ K1ABC\n").unwrap();
+    assert!(decode_cmd(&path, &["--hints", &h]).status.success());
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_file(hints).unwrap();
+}
+
+#[test]
 fn unusable_files_and_arguments_are_errors() {
     let fail = |out: Output, code: i32, needle: &str| {
         assert_eq!(out.status.code(), Some(code));

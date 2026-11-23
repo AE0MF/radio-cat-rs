@@ -23,6 +23,7 @@ use std::ops::ControlFlow;
 use std::path::Path;
 use std::time::Instant;
 
+use cat_ft8::decode::apriori::ApConfig;
 use cat_ft8::decode::{
     sync, BpFailure, Candidate, CandidateScratch, Decode, DecodeList, Decoder, FrontEnd, PassEvent,
     PassStep, Spectrogram, Stage, BIN_HZ, CANDIDATES,
@@ -67,6 +68,9 @@ pub struct DecodeRecord {
     /// counts too, so this is not order 2's own yield (`osdlater` splits
     /// the two).
     pub osd2: bool,
+    /// An a-priori decode's kind (`Decode::apriori`): saved as `"ap":K`,
+    /// and left out when 0.
+    pub ap: u8,
 }
 
 /// The report counts saved per slot.
@@ -271,6 +275,10 @@ impl SlotResult {
                 o.truncate(o.len() - 1);
                 o.push_str(",\"osd2\":true}");
             }
+            if d.ap > 0 {
+                o.truncate(o.len() - 1);
+                let _ = write!(o, ",\"ap\":{}}}", d.ap);
+            }
         }
         let c = &self.counts;
         let _ = write!(
@@ -367,6 +375,7 @@ impl SlotResult {
                         tier2: d.get("tier2").and_then(Value::as_bool).unwrap_or(false),
                         msd: d.get("msd").and_then(Value::as_bool).unwrap_or(false),
                         osd2: d.get("osd2").and_then(Value::as_bool).unwrap_or(false),
+                        ap: d.get("ap").and_then(Value::as_u64).unwrap_or(0) as u8,
                     })
                 })
                 .collect::<Option<_>>()?,
@@ -581,8 +590,20 @@ pub struct Decoded {
 /// With more than one pass configured, `decode_passes` runs every pass
 /// (see [`decode_passes_input`]).
 pub fn decode_input(samples: &[f32], skip: usize, sent: &[Sent], setup: &Setup) -> Decoded {
+    decode_input_salted(samples, skip, sent, setup, 0)
+}
+
+/// [`decode_input`] with the hints' seed `salt` ([`crate::hints::slot_salt`]
+/// for a set's slot).
+pub fn decode_input_salted(
+    samples: &[f32],
+    skip: usize,
+    sent: &[Sent],
+    setup: &Setup,
+    salt: u64,
+) -> Decoded {
     if setup.config.passes > 1 {
-        return decode_passes_input(samples, skip, sent, setup);
+        return decode_passes_input(samples, skip, sent, setup, salt);
     }
     let band = setup.band;
     let mut front = Box::new(FrontEnd::new());
@@ -616,14 +637,24 @@ pub fn decode_input(samples: &[f32], skip: usize, sent: &[Sent], setup: &Setup) 
     // decode them (the multi-symbol attempt reads it).
     let mut audio = vec![0.0f32; skip];
     audio.extend_from_slice(samples);
+    let hint_store = crate::hints::for_slot(sent, &setup.hints, salt);
+    let hints = hint_store.as_ref().map(|h| h.hints());
+    let ap = setup.ap.unwrap_or(ApConfig::HOST);
     for i in 0..kept {
         let mut last = Instant::now();
-        let r = dec.decode_candidate_with_audio(i, &mut scratch, &audio, skip, |st| {
+        let mut done = |st: Stage| {
             let now = Instant::now();
             stages[st.index()] += (now - last).as_secs_f64();
             origins.stage(1, i as u16, st);
             last = now;
-        });
+        };
+        // No hints: the plain entry point.
+        let r = match &hints {
+            Some(h) => {
+                dec.decode_candidate_hinted(i, &mut scratch, &audio, skip, h, &ap, &mut done)
+            }
+            None => dec.decode_candidate_with_audio(i, &mut scratch, &audio, skip, &mut done),
+        };
         bp_rounds += u64::from(scratch.last_rounds());
         if let Some(r) = r {
             if let Err(f) = r {
@@ -743,6 +774,7 @@ impl Origins {
             tier2: d.tier2(),
             msd: self.msd_decoded.contains(&at),
             osd2: self.osd2_decoded.contains(&at),
+            ap: d.apriori().map_or(0, |k| k.number()),
         }
     }
 }
@@ -755,7 +787,13 @@ impl Origins {
 /// Misses are classified on
 /// the last pass run (its spectrogram and candidates; its failures are
 /// found again outside the timed calls).
-pub fn decode_passes_input(samples: &[f32], skip: usize, sent: &[Sent], setup: &Setup) -> Decoded {
+pub fn decode_passes_input(
+    samples: &[f32],
+    skip: usize,
+    sent: &[Sent],
+    setup: &Setup,
+    salt: u64,
+) -> Decoded {
     let band = setup.band;
     let mut front = Box::new(FrontEnd::new());
     let mut levels = vec![0u8; band.spectrogram_len()];
@@ -782,64 +820,82 @@ pub fn decode_passes_input(samples: &[f32], skip: usize, sent: &[Sent], setup: &
     let mut origins = Origins::default();
     let mut at: Option<u16> = None;
     let mut last = Instant::now();
-    let slot = dec.decode_passes_staged(&mut audio, skip, &mut scratch, &mut list, |e| {
-        let now = Instant::now();
-        match e {
-            PassEvent::Step { pass, step } => {
-                match step {
-                    PassStep::Sync => at = None,
-                    PassStep::Candidate(st) => {
-                        if st == Stage::Refine {
-                            at = Some(at.map_or(0, |i| i + 1));
+    let hint_store = crate::hints::for_slot(sent, &setup.hints, salt);
+    let hints = hint_store.as_ref().map(|h| h.hints());
+    let ap = setup.ap.unwrap_or(ApConfig::HOST);
+    let mut event = {
+        |e: PassEvent<'_>| {
+            let now = Instant::now();
+            match e {
+                PassEvent::Step { pass, step } => {
+                    match step {
+                        PassStep::Sync => at = None,
+                        PassStep::Candidate(st) => {
+                            if st == Stage::Refine {
+                                at = Some(at.map_or(0, |i| i + 1));
+                            }
+                            let i = at.expect("a candidate's first stage");
+                            origins.stage(pass, i, st);
                         }
-                        let i = at.expect("a candidate's first stage");
-                        origins.stage(pass, i, st);
+                        _ => {}
                     }
-                    _ => {}
+                    let t = (now - last).as_secs_f64();
+                    let name = match step {
+                        PassStep::Subtract => "subtract",
+                        PassStep::Feed => "feed",
+                        PassStep::Sync => "sync",
+                        PassStep::Candidate(st) => st.name(),
+                    };
+                    *seconds.entry(name.to_string()).or_default() += t;
+                    *seconds.entry(format!("pass{pass}_{name}")).or_default() += t;
                 }
-                let t = (now - last).as_secs_f64();
-                let name = match step {
-                    PassStep::Subtract => "subtract",
-                    PassStep::Feed => "feed",
-                    PassStep::Sync => "sync",
-                    PassStep::Candidate(st) => st.name(),
-                };
-                *seconds.entry(name.to_string()).or_default() += t;
-                *seconds.entry(format!("pass{pass}_{name}")).or_default() += t;
+                PassEvent::Done(r) => {
+                    let c = &r.report;
+                    // The join's premise: every kept candidate of the pass began
+                    // with one `Refine`. Checked in release builds too (the
+                    // bench runs only in them).
+                    assert_eq!(
+                        at.map_or(0, |i| usize::from(i) + 1),
+                        c.candidates_kept,
+                        "pass {}: candidates counted from Refine",
+                        r.pass
+                    );
+                    passes.push(PassRecord {
+                        pass: u64::from(r.pass),
+                        first: r.first as u64,
+                        subtracted: r.subtracted as u64,
+                        found: c.candidates_found as u64,
+                        kept: c.candidates_kept as u64,
+                        dropped: c.candidates_dropped as u64,
+                        decoded: c.decoded as u64,
+                        truncated: c.decodes_truncated as u64,
+                        duplicates: c.duplicates as u64,
+                        earlier: r.earlier_duplicates as u64,
+                        all_zero: c.all_zero_rejected as u64,
+                        crc_failed: c.crc_failed as u64,
+                        not_converged: c.not_converged as u64,
+                        bp_rounds: r.bp_rounds as u64,
+                    });
+                }
+                _ => {}
             }
-            PassEvent::Done(r) => {
-                let c = &r.report;
-                // The join's premise: every kept candidate of the pass began
-                // with one `Refine`. Checked in release builds too (the
-                // bench runs only in them).
-                assert_eq!(
-                    at.map_or(0, |i| usize::from(i) + 1),
-                    c.candidates_kept,
-                    "pass {}: candidates counted from Refine",
-                    r.pass
-                );
-                passes.push(PassRecord {
-                    pass: u64::from(r.pass),
-                    first: r.first as u64,
-                    subtracted: r.subtracted as u64,
-                    found: c.candidates_found as u64,
-                    kept: c.candidates_kept as u64,
-                    dropped: c.candidates_dropped as u64,
-                    decoded: c.decoded as u64,
-                    truncated: c.decodes_truncated as u64,
-                    duplicates: c.duplicates as u64,
-                    earlier: r.earlier_duplicates as u64,
-                    all_zero: c.all_zero_rejected as u64,
-                    crc_failed: c.crc_failed as u64,
-                    not_converged: c.not_converged as u64,
-                    bp_rounds: r.bp_rounds as u64,
-                });
-            }
-            _ => {}
+            last = Instant::now();
+            ControlFlow::Continue(())
         }
-        last = Instant::now();
-        ControlFlow::Continue(())
-    });
+    };
+    // No hints: the plain entry point.
+    let slot = match &hints {
+        Some(h) => dec.decode_passes_hinted(
+            &mut audio,
+            skip,
+            &mut scratch,
+            &mut list,
+            h,
+            &ap,
+            &mut event,
+        ),
+        None => dec.decode_passes_staged(&mut audio, skip, &mut scratch, &mut list, &mut event),
+    };
     // The slot's totals over every pass.
     let rep = slot.report;
     // The pass of list entry `i`: the last pass that began at or before it.
@@ -954,7 +1010,8 @@ fn classify(
 
 /// Decodes one slot of a set.
 pub fn decode_slot(set: &str, block: &str, index: usize, slot: &Slot, setup: &Setup) -> SlotResult {
-    let d = decode_input(&slot.samples, slot.skip, &slot.sent, setup);
+    let salt = crate::hints::slot_salt(set, block, index);
+    let d = decode_input_salted(&slot.samples, slot.skip, &slot.sent, setup, salt);
     SlotResult {
         set: set.into(),
         block: block.into(),
@@ -1043,6 +1100,7 @@ mod tests {
                 tier2: true,
                 msd,
                 osd2,
+                ap: 0,
             }],
             counts: Counts::default(),
             bp_rounds: 90,
