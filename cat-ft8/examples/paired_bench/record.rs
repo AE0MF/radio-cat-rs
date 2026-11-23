@@ -722,7 +722,7 @@ impl Origins {
                     self.msd_decoded.insert(at);
                 }
             }
-            Stage::SoftBits => {}
+            Stage::SoftBits | Stage::Apriori => {}
         }
         self.prev = Some(st);
     }

@@ -915,7 +915,8 @@ fn staged_decoding_reports_its_stages_and_gives_the_same_result() {
             "second_attempt",
             "osd2",
             "multi_symbol",
-            "snr"
+            "snr",
+            "apriori"
         ]
     );
 }

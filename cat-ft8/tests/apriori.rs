@@ -1,0 +1,284 @@
+// Copyright 2026 Matt Franklin
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! A-priori decoding end to end: a hinted decode with no hints, no
+//! settings or no kind enabled is the plain decode bit for bit (list,
+//! report and residual); with a QSO's hints or a call pair the host
+//! presets recover a message the plain decode misses, report its kind, and
+//! leave it unsubtracted.
+
+mod common;
+
+use std::ops::ControlFlow;
+
+use cat_ft8::decode::apriori::{ApConfig, DecodeHints, Kind, CQ_C28};
+use cat_ft8::decode::{
+    Band, CandidateScratch, Decode, DecodeConfig, DecodeList, PassEvent, PassesReport, HOST_DECODES,
+};
+use common::*;
+
+/// Every field of a list entry, as bits.
+fn fields(d: &Decode) -> (u128, u32, u32, u32, i32, u16, u8, u8, bool, Option<Kind>) {
+    (
+        d.payload.bits(),
+        d.freq_hz.to_bits(),
+        d.dt.to_bits(),
+        d.snr_db.to_bits(),
+        d.score(),
+        d.candidate,
+        d.hard_errors,
+        d.rounds,
+        d.tier2(),
+        d.apriori(),
+    )
+}
+
+type Run = (
+    Vec<(u128, u32, u32, u32, i32, u16, u8, u8, bool, Option<Kind>)>,
+    PassesReport,
+    Vec<u32>,
+);
+
+fn go(_: PassEvent<'_>) -> ControlFlow<()> {
+    ControlFlow::Continue(())
+}
+
+/// The host presets' passes over `samples`: plain (`None`) or with hints
+/// and settings.
+fn run(samples: &[f32], hints: Option<(&DecodeHints<'_>, &ApConfig)>) -> Run {
+    let mut w = Work::new(Band::DEFAULT);
+    let mut dec = w.decoder(DecodeConfig::HOST);
+    let mut store = vec![Decode::EMPTY; HOST_DECODES];
+    let mut list = DecodeList::new(&mut store);
+    let mut audio = samples.to_vec();
+    let mut scratch = Box::new(CandidateScratch::new());
+    let report = match hints {
+        None => dec.decode_passes(&mut audio, 0, &mut scratch, &mut list),
+        Some((h, ap)) => {
+            dec.decode_passes_hinted(&mut audio, 0, &mut scratch, &mut list, h, ap, go)
+        }
+    };
+    (
+        list.finish_payloads().iter().map(fields).collect(),
+        report,
+        audio.iter().map(|x| x.to_bits()).collect(),
+    )
+}
+
+fn calls() -> (u32, u32) {
+    (
+        DecodeHints::call("K1ABC").unwrap(),
+        DecodeHints::call("W9XYZ").unwrap(),
+    )
+}
+
+#[test]
+fn with_no_kind_that_can_run_it_is_the_plain_decode() {
+    let (s, _) = qso_slot();
+    let plain = run(&s, None);
+    let (own, other) = calls();
+    let pairs = [[own, other], [other, own]];
+    let all = DecodeHints {
+        kinds: DecodeHints::PARTY,
+        own: Some(own),
+        other: Some(other),
+        pairs: &pairs,
+    };
+    let no_kind = DecodeHints { kinds: 0, ..all };
+    let no_pairs = DecodeHints {
+        kinds: Kind::Pair.bit(),
+        pairs: &[],
+        ..all
+    };
+    let mut no_rank = ApConfig::HOST;
+    for r in &mut no_rank.rules {
+        r.max_rank = 0;
+    }
+    for (name, h, ap) in [
+        ("no kind", &no_kind, &ApConfig::HOST),
+        ("the pair kind with no pairs", &no_pairs, &ApConfig::HOST),
+        ("every rank limit 0", &all, &no_rank),
+    ] {
+        let got = run(&s, Some((h, ap)));
+        assert!(got.0 == plain.0, "{name}: list");
+        assert_eq!(got.1, plain.1, "{name}: report");
+        assert!(got.2 == plain.2, "{name}: residual");
+    }
+}
+
+#[test]
+fn hints_recover_the_message_and_leave_it_unsubtracted() {
+    let (s, sent) = qso_slot();
+    let plain = run(&s, None);
+    assert_eq!(plain.0.len(), 1, "the plain decode has the CQ only");
+    assert_eq!(plain.0[0].0, sent[1].bits());
+    let (own, other) = calls();
+    let filler = [
+        DecodeHints::call("G4ABC").unwrap(),
+        DecodeHints::call("JA1XYZ").unwrap(),
+    ];
+    let pairs = [filler, [other, own], [own, other], [CQ_C28, own]];
+    let party = DecodeHints {
+        kinds: DecodeHints::PARTY,
+        own: Some(own),
+        other: Some(other),
+        pairs: &pairs,
+    };
+    let monitor = DecodeHints {
+        kinds: DecodeHints::MONITOR,
+        own: None,
+        other: None,
+        ..party
+    };
+    for (h, kind) in [(&party, Kind::Qso), (&monitor, Kind::Pair)] {
+        let got = run(&s, Some((h, &ApConfig::HOST)));
+        assert_eq!(got.0.len(), 2, "{}", kind.name());
+        // The plain decode's entry first, as it was.
+        assert!(got.0[0] == plain.0[0]);
+        let ap = got.0[1];
+        assert_eq!(ap.0, sent[0].bits());
+        assert_eq!(ap.9, Some(kind));
+        // Held as a tier-2 entry: subtracted only once confirmed.
+        assert!(ap.8, "tier 2");
+        // Not subtracted on its own evidence: the residual is the plain
+        // decode's (the CQ subtracted alone).
+        assert!(got.2 == plain.2);
+    }
+    // A pair list without the QSO's calls finds nothing more.
+    let others = DecodeHints {
+        pairs: &[filler],
+        ..monitor
+    };
+    let got = run(&s, Some((&others, &ApConfig::HOST)));
+    assert!(got.0 == plain.0 && got.2 == plain.2);
+}
+
+#[test]
+fn a_whole_message_needs_the_qso_search_to_agree() {
+    // The whole messages of K1ABC W9XYZ are RRR, RR73 and 73; the slot's
+    // message is a report, so the whole-message kind alone (no QSO
+    // search) must not turn it into one of them, and with both kinds the
+    // QSO search's report wins.
+    let (s, sent) = qso_slot();
+    let (own, other) = calls();
+    let full_only = DecodeHints {
+        kinds: Kind::Full.bit(),
+        own: Some(own),
+        other: Some(other),
+        pairs: &[],
+    };
+    let got = run(&s, Some((&full_only, &ApConfig::HOST)));
+    assert!(got.0.iter().all(|d| d.9 != Some(Kind::Full)));
+    let both = DecodeHints {
+        kinds: Kind::Full.bit() | Kind::Qso.bit(),
+        ..full_only
+    };
+    let got = run(&s, Some((&both, &ApConfig::HOST)));
+    assert!(got
+        .0
+        .iter()
+        .any(|d| d.0 == sent[0].bits() && d.9 == Some(Kind::Qso)));
+}
+
+#[test]
+fn hinted_pass_one_fed_in_blocks_then_hinted_further_passes_equal_decode_passes_hinted() {
+    // The streaming form: pass 1 fed as `i16` blocks and its candidates
+    // decoded with `decode_candidate_hinted`, then
+    // `decode_further_passes_hinted`, with the hints of a QSO (whose
+    // report the hints recover) and of a whole message.
+    let (own, other) = calls();
+    let pairs = [[own, other], [other, own], [CQ_C28, own]];
+    let party = DecodeHints {
+        kinds: DecodeHints::PARTY,
+        own: Some(own),
+        other: Some(other),
+        pairs: &pairs,
+    };
+    let full = DecodeHints {
+        kinds: Kind::Full.bit(),
+        ..party
+    };
+    for (slot, h) in [(qso_slot().0, &party), (whole_message_slot().0, &full)] {
+        let pcm: Vec<i16> = slot
+            .iter()
+            .map(|&x| (x * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i16)
+            .collect();
+        let audio: Vec<f32> = pcm.iter().map(|&x| f32::from(x) / 32_768.0).collect();
+        for skip in [0, 12_000] {
+            let mut want_audio = audio.clone();
+            want_audio[..skip].fill(0.0);
+            let mut w = Work::new(Band::DEFAULT);
+            let mut dec = w.decoder(DecodeConfig::HOST);
+            let mut store = vec![Decode::EMPTY; HOST_DECODES];
+            let mut scratch = Box::new(CandidateScratch::new());
+            let mut list = DecodeList::new(&mut store);
+            let want_report = dec.decode_passes_hinted(
+                &mut want_audio,
+                skip,
+                &mut scratch,
+                &mut list,
+                h,
+                &ApConfig::HOST,
+                go,
+            );
+            let want: Vec<_> = list.finish_payloads().iter().map(fields).collect();
+            if skip == 0 {
+                assert!(want.iter().any(|d| d.9.is_some()), "an a-priori decode");
+            }
+            let mut w = Work::new(Band::DEFAULT);
+            let mut dec = w.decoder(DecodeConfig::HOST);
+            let mut list = DecodeList::new(&mut store);
+            dec.skip(skip);
+            for block in pcm[skip..].chunks(1_000) {
+                dec.feed_i16(block);
+            }
+            let kept = dec.find_candidates().kept;
+            let mut crc = 0;
+            for i in 0..kept {
+                let r = dec
+                    .decode_candidate_hinted(
+                        i,
+                        &mut scratch,
+                        &audio,
+                        skip,
+                        h,
+                        &ApConfig::HOST,
+                        |_| {},
+                    )
+                    .unwrap();
+                list.push(i, &r).unwrap();
+                crc += usize::from(scratch.earlier_crc_failures());
+            }
+            list.count_earlier_crc_failures(crc);
+            let mut residual = audio.clone();
+            let report = dec.decode_further_passes_hinted(
+                &mut residual,
+                skip,
+                &mut scratch,
+                &mut list,
+                h,
+                &ApConfig::HOST,
+                go,
+            );
+            let got: Vec<_> = list.finish_payloads().iter().map(fields).collect();
+            assert!(got == want, "skip {skip}: list");
+            assert_eq!(report, want_report, "skip {skip}: report");
+            let bits = |a: &[f32]| a.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+            assert!(
+                bits(&residual[skip..]) == bits(&want_audio[skip..]),
+                "skip {skip}: residual"
+            );
+        }
+    }
+}

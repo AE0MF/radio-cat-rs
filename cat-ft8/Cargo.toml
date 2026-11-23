@@ -100,3 +100,15 @@ test = true
 [[test]]
 name = "osd_differential"
 required-features = ["profile"]
+
+# A counting global allocator checks that a decode allocates nothing; no
+# test harness, so that no other thread allocates while it counts.
+[[test]]
+name = "no_heap"
+harness = false
+
+# The hinted decode's extra stack, measured by children of the test that
+# overflow a thread's stack; no test harness (release builds only).
+[[test]]
+name = "hinted_stack"
+harness = false

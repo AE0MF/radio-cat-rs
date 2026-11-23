@@ -222,6 +222,46 @@ pub fn random_slot(snr_db: f64, seed: u64) -> (Vec<f32>, Payload) {
     (s, p[0])
 }
 
+/// A slot for a-priori decoding: `K1ABC W9XYZ -11` at −21 dB, which the
+/// host presets decode only with hints (the QSO's calls or the pair), and
+/// `CQ G4ABC IO91` at −12 dB, which they decode plainly; also returns
+/// their payloads (in that order).
+pub fn qso_slot() -> (Vec<f32>, Vec<Payload>) {
+    slot(
+        &[
+            Signal {
+                message: "K1ABC W9XYZ -11",
+                base_hz: 1_234.5,
+                dt: 0.21,
+                snr_db: -21.0,
+            },
+            Signal {
+                message: "CQ G4ABC IO91",
+                base_hz: 700.0,
+                dt: 0.1,
+                snr_db: -12.0,
+            },
+        ],
+        1,
+    )
+}
+
+/// A slot whose one signal, `K1ABC W9XYZ RR73` at −22.5 dB, the host
+/// presets decode only as a whole message of the QSO (the whole-message
+/// kind, with its rival check); also returns its payload.
+pub fn whole_message_slot() -> (Vec<f32>, Payload) {
+    let (s, p) = slot(
+        &[Signal {
+            message: "K1ABC W9XYZ RR73",
+            base_hz: 1_234.5,
+            dt: 0.21,
+            snr_db: -22.5,
+        }],
+        22,
+    );
+    (s, p[0])
+}
+
 /// Caller-owned decoder buffers on the heap.
 pub struct Work {
     front: Box<FrontEnd>,

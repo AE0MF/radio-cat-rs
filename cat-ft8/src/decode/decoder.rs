@@ -83,10 +83,23 @@
 
 use core::ops::ControlFlow;
 
+/// An item that is `pub` with the `profile` feature (for the measurement
+/// benches; UNSTABLE) and crate-private otherwise.
+macro_rules! measurement_pub {
+    ($(#[$m:meta])* $kw:ident $($rest:tt)*) => {
+        #[cfg(feature = "profile")]
+        $(#[$m])* pub $kw $($rest)*
+        #[cfg(not(feature = "profile"))]
+        $(#[$m])* pub(crate) $kw $($rest)*
+    };
+}
+
+use super::apriori::{ApConfig, DecodeHints, Kind};
 use super::bp::{decode_soft, BpDecode, BpFailure, BpScratch, CheckRule};
 use super::fft::FftBuffer;
 use super::frontend::BIN_HZ;
 use super::frontend::{Band, FrontEnd, Spectrogram};
+use super::hypothesis::{self, Found, Hyp, SoftBits, Trace};
 use super::multi_symbol;
 use super::osd::{self, OsdScratch};
 use super::snr;
@@ -572,8 +585,7 @@ impl DecodeConfig {
         DecodeConfig { order2, ..self }
     }
 
-    /// With the multi-symbol attempt `multi_symbol` (`None`: off); see
-    /// [`MultiSymbolConfig`].
+    /// With [`DecodeConfig::multi_symbol`] set to `multi_symbol`.
     pub const fn with_multi_symbol(self, multi_symbol: Option<MultiSymbolConfig>) -> Self {
         DecodeConfig {
             multi_symbol,
@@ -681,6 +693,10 @@ const TIER2: i32 = 1;
 /// [`DecodeList::next_pass`] and before [`Decoder::decode_passes`]
 /// returns, and not compared by `Decode`'s `PartialEq`.
 const CONFIRMED: i32 = 2;
+/// An a-priori decode's kind number (1–5 of [`Kind`]; three bits, so
+/// up to 7 with room for two more kinds), in bits 2–4 of the flags.
+const AP_SHIFT: u32 = 2;
+const AP_MASK: i32 = 7 << AP_SHIFT;
 
 impl Decode {
     /// Placeholder contents for storage (for example a `static` array).
@@ -712,6 +728,12 @@ impl Decode {
     /// next pass only once a later one confirms it ([`DecodeList::push`]).
     pub fn tier2(&self) -> bool {
         self.score_flags & TIER2 != 0
+    }
+
+    /// The a-priori kind of this decode ([`super::apriori`]; `None` for a
+    /// decode that relies on no hypothesis).
+    pub fn apriori(&self) -> Option<Kind> {
+        Kind::from_number(((self.score_flags & AP_MASK) >> AP_SHIFT) as u8)
     }
 
     /// The word of a sync score `score` and the flags `flags`.
@@ -809,11 +831,17 @@ pub enum Stage {
     /// Re-encoding the decoded payload and estimating the SNR (decodes
     /// only).
     Snr,
+    /// A-priori decoding (only through the hinted entry points, on a candidate every attempt failed): its soft
+    /// bits and every hypothesis tried. It runs before [`Stage::Snr`]; it
+    /// is listed after it so that the stages before it keep their
+    /// [`Stage::index`].
+    Apriori,
 }
 
 impl Stage {
-    /// Every stage, in the order they first run.
-    pub const ALL: [Stage; 8] = [
+    /// Every stage, in the order they first run, except that
+    /// [`Stage::Apriori`] (added after the others) is last.
+    pub const ALL: [Stage; 9] = [
         Stage::Refine,
         Stage::SoftBits,
         Stage::BeliefPropagation,
@@ -822,6 +850,7 @@ impl Stage {
         Stage::Osd2,
         Stage::MultiSymbol,
         Stage::Snr,
+        Stage::Apriori,
     ];
 
     /// The stage's position in [`Stage::ALL`].
@@ -835,6 +864,7 @@ impl Stage {
             Stage::Osd2 => 5,
             Stage::MultiSymbol => 6,
             Stage::Snr => 7,
+            Stage::Apriori => 8,
         }
     }
 
@@ -851,6 +881,7 @@ impl Stage {
             Stage::Osd2 => "osd2",
             Stage::MultiSymbol => "multi_symbol",
             Stage::Snr => "snr",
+            Stage::Apriori => "apriori",
         }
     }
 }
@@ -913,6 +944,7 @@ impl Earlier {
     }
 }
 
+measurement_pub! {
 /// Belief propagation's storage, or OSD-1's: one memory for both. OSD-1
 /// runs only after belief propagation has failed, when its storage is
 /// idle, and the next candidate's belief propagation re-initialises it.
@@ -923,23 +955,33 @@ impl Earlier {
 /// boxing one would need a heap.
 #[derive(Clone)]
 #[allow(clippy::large_enum_variant)]
+#[doc(hidden)]
 enum Work {
     Bp(BpScratch),
     Osd(OsdWork),
 }
+}
 
+measurement_pub! {
 /// OSD-1's storage, and belief propagation's round count for the
 /// candidate (its own storage is gone). One field of `Work::Osd`, so that
 /// the variant is filled in place: with two fields the compiler assembles
 /// the whole value on the stack and copies it (3.6 KB more stack on a
 /// Cortex-M33).
 #[derive(Clone)]
+#[doc(hidden)]
 struct OsdWork {
     bp_rounds: u8,
     osd: OsdScratch,
 }
+}
 
 impl Work {
+    /// Fresh storage.
+    pub const fn new() -> Self {
+        Work::Bp(BpScratch::new())
+    }
+
     /// Belief propagation's storage (fresh if OSD-1 had it).
     fn bp(&mut self) -> &mut BpScratch {
         if let Work::Osd(_) = self {
@@ -972,6 +1014,12 @@ impl Work {
             Work::Bp(b) => b.rounds(),
             Work::Osd(o) => o.bp_rounds,
         }
+    }
+}
+
+impl Default for Work {
+    fn default() -> Self {
+        Work::new()
     }
 }
 
@@ -1289,7 +1337,7 @@ impl<'a> Decoder<'a> {
         scratch: &mut CandidateScratch,
         done: impl FnMut(Stage),
     ) -> Option<CandidateResult> {
-        self.decode_candidate_from(index, scratch, None, done)
+        self.decode_candidate_from(index, scratch, None, NoHints, done)
     }
 
     /// [`Decoder::decode_candidate_staged`] with the slot's audio, as the
@@ -1308,18 +1356,55 @@ impl<'a> Decoder<'a> {
         skip: usize,
         done: impl FnMut(Stage),
     ) -> Option<CandidateResult> {
-        self.decode_candidate_from(index, scratch, Some((audio, skip)), done)
+        self.decode_candidate_audio_hints(index, scratch, audio, skip, NoHints, done)
+    }
+
+    /// [`Decoder::decode_candidate_with_audio`] with a-priori decoding
+    /// ([`super::apriori`]): `hints` and its settings `ap`
+    /// ([`ApConfig::HOST`] for the host presets). A caller running pass 1
+    /// itself (as for [`Decoder::decode_further_passes_hinted`]) decodes
+    /// each candidate this way to get [`Decoder::decode_passes_hinted`]'s
+    /// results.
+    #[allow(clippy::too_many_arguments)]
+    pub fn decode_candidate_hinted(
+        &self,
+        index: usize,
+        scratch: &mut CandidateScratch,
+        audio: &[f32],
+        skip: usize,
+        hints: &DecodeHints<'_>,
+        ap: &ApConfig,
+        done: impl FnMut(Stage),
+    ) -> Option<CandidateResult> {
+        let h = Hinted { hints, ap };
+        self.decode_candidate_audio_hints(index, scratch, audio, skip, h, done)
+    }
+
+    /// The candidate decode with the slot's audio and `hints` (the passes
+    /// call it, as [`Decoder::decode_candidate_with_audio`] and
+    /// [`Decoder::decode_candidate_hinted`] do).
+    fn decode_candidate_audio_hints(
+        &self,
+        index: usize,
+        scratch: &mut CandidateScratch,
+        audio: &[f32],
+        skip: usize,
+        hints: impl HintSource,
+        done: impl FnMut(Stage),
+    ) -> Option<CandidateResult> {
+        self.decode_candidate_from(index, scratch, Some((audio, skip)), hints, done)
     }
 
     /// The candidate decode, with the slot's audio and its `skip` where
     /// the caller has them. Inlined into both callers, so that without
     /// the audio the multi-symbol attempt is not compiled in.
     #[inline(always)]
-    fn decode_candidate_from(
+    fn decode_candidate_from<H: HintSource>(
         &self,
         index: usize,
         scratch: &mut CandidateScratch,
         audio: Option<(&[f32], usize)>,
+        hints: H,
         mut done: impl FnMut(Stage),
     ) -> Option<CandidateResult> {
         let c = *self.candidates().get(index)?;
@@ -1414,6 +1499,63 @@ impl<'a> Decoder<'a> {
             };
             attempt = next;
         };
+        // A-priori decoding on a failed candidate, where hints are given:
+        // with `NoHints`, `get` is `None`, so the plain entry points compile
+        // with none of it and `ap_kind` stays 0.
+        let mut ap_kind = 0u8;
+        let decoded = match (decoded, hints.get()) {
+            (Err(failure), Some((h, ap))) if index < ap.rank_limit(h) => {
+                let mut found = None;
+                for amplitude in [true, false] {
+                    match (ap.soft(), amplitude) {
+                        (SoftBits::First, true) | (SoftBits::Amplitude | SoftBits::Last, false) => {
+                            continue
+                        }
+                        (SoftBits::Last, true) => {}
+                        // The amplitude attempt was the last: its soft bits
+                        // are in place.
+                        (_, true) if matches!(attempt, Attempt::Amplitude) => {}
+                        _ => {
+                            soft_bits_by_metric(
+                                &self.spec, &c, frac_row, frac_bin, target, llr, amplitude,
+                            );
+                        }
+                    }
+                    found = apriori_decode(
+                        llr,
+                        index,
+                        c.score,
+                        h,
+                        ap,
+                        self.config.rule,
+                        work,
+                        NOT_SEEN,
+                    );
+                    if found.is_some() {
+                        break;
+                    }
+                }
+                done(Stage::Apriori);
+                match found {
+                    Some(f) => {
+                        ap_kind = f.kind.number();
+                        let rounds = match ap.trace() {
+                            Trace::Agreement => (f.agree.max(0.0) * 100.0 + 0.5) as u8,
+                            Trace::Purity => (hypothesis::tone_purity(llr) * 100.0 + 0.5) as u8,
+                            Trace::Rounds => f.rounds,
+                        };
+                        Ok(BpDecode {
+                            payload: f.payload,
+                            rounds,
+                            hard_errors: f.tested(ap.total()).min(255) as u8,
+                            tier2: !ap.subtract(),
+                        })
+                    }
+                    None => Err(failure),
+                }
+            }
+            (d, ..) => d,
+        };
         let result = decoded.map(|d| {
             let tones = crate::encode_payload(&d.payload);
             let snr_db = snr::estimate(&self.spec, &c, frac_row, frac_bin, &tones, hist);
@@ -1423,7 +1565,10 @@ impl<'a> Decoder<'a> {
                 freq_hz: base * BIN_HZ,
                 dt: c.dt() + frac_row * ROW_SECONDS,
                 snr_db,
-                score_flags: Decode::score_and(c.score, if d.tier2 { TIER2 } else { 0 }),
+                score_flags: Decode::score_and(
+                    c.score,
+                    (if d.tier2 { TIER2 } else { 0 }) | (i32::from(ap_kind) << AP_SHIFT),
+                ),
                 candidate: index as u16,
                 hard_errors: d.hard_errors,
                 rounds: d.rounds,
@@ -1541,9 +1686,36 @@ impl<'a> Decoder<'a> {
     ) -> PassesReport {
         list.clear();
         let mut stop = false;
-        let first = self.pass(1, audio, skip, scratch, list, &mut event, &mut stop);
+        let first = self.pass(
+            1, audio, skip, scratch, list, NoHints, &mut event, &mut stop,
+        );
         stop |= event(PassEvent::Done(&first)).is_break();
-        self.further_passes(audio, skip, scratch, list, stop, event)
+        self.further_passes(audio, skip, scratch, list, stop, NoHints, event)
+    }
+
+    /// [`Decoder::decode_passes_staged`] with a-priori decoding
+    /// ([`super::apriori`]) on every pass: `hints` and its settings `ap`
+    /// ([`ApConfig::HOST`] for the host presets). With no kind enabled
+    /// that its hints can run, the result is
+    /// [`Decoder::decode_passes_staged`]'s bit for bit; a caller with no
+    /// hints calls that.
+    #[allow(clippy::too_many_arguments)]
+    pub fn decode_passes_hinted(
+        &mut self,
+        audio: &mut [f32],
+        skip: usize,
+        scratch: &mut CandidateScratch,
+        list: &mut DecodeList<'_>,
+        hints: &DecodeHints<'_>,
+        ap: &ApConfig,
+        mut event: impl FnMut(PassEvent<'_>) -> ControlFlow<()>,
+    ) -> PassesReport {
+        let h = Hinted { hints, ap };
+        list.clear();
+        let mut stop = false;
+        let first = self.pass(1, audio, skip, scratch, list, h, &mut event, &mut stop);
+        stop |= event(PassEvent::Done(&first)).is_break();
+        self.further_passes(audio, skip, scratch, list, stop, h, event)
     }
 
     /// Passes 2 and on ([`DecodeConfig::passes`]) after a pass 1 run
@@ -1597,7 +1769,28 @@ impl<'a> Decoder<'a> {
         list: &mut DecodeList<'_>,
         event: impl FnMut(PassEvent<'_>) -> ControlFlow<()>,
     ) -> PassesReport {
-        self.further_passes(audio, skip, scratch, list, false, event)
+        self.further_passes(audio, skip, scratch, list, false, NoHints, event)
+    }
+
+    /// [`Decoder::decode_further_passes_staged`] with a-priori decoding on
+    /// passes 2 and on: `hints` and `ap` as for
+    /// [`Decoder::decode_passes_hinted`]. After a pass 1 whose candidates
+    /// were decoded with [`Decoder::decode_candidate_hinted`] and the same
+    /// hints, the list, report and residual are
+    /// [`Decoder::decode_passes_hinted`]'s bit for bit.
+    #[allow(clippy::too_many_arguments)]
+    pub fn decode_further_passes_hinted(
+        &mut self,
+        audio: &mut [f32],
+        skip: usize,
+        scratch: &mut CandidateScratch,
+        list: &mut DecodeList<'_>,
+        hints: &DecodeHints<'_>,
+        ap: &ApConfig,
+        event: impl FnMut(PassEvent<'_>) -> ControlFlow<()>,
+    ) -> PassesReport {
+        let h = Hinted { hints, ap };
+        self.further_passes(audio, skip, scratch, list, false, h, event)
     }
 
     /// Whether `d` is below [`DecodeConfig::lone_decode_min_snr`] (a NaN
@@ -1610,6 +1803,7 @@ impl<'a> Decoder<'a> {
 
     /// Passes 2.. after pass 1 (the decoder's state and `list`); `stop`
     /// if a stop was asked for during pass 1.
+    #[allow(clippy::too_many_arguments)]
     fn further_passes(
         &mut self,
         audio: &mut [f32],
@@ -1617,6 +1811,7 @@ impl<'a> Decoder<'a> {
         scratch: &mut CandidateScratch,
         list: &mut DecodeList<'_>,
         mut stop: bool,
+        hints: impl HintSource,
         mut event: impl FnMut(PassEvent<'_>) -> ControlFlow<()>,
     ) -> PassesReport {
         // Pass 1's report: its search and input counters stay in the
@@ -1699,7 +1894,9 @@ impl<'a> Decoder<'a> {
                 break;
             }
             list.next_pass();
-            let mut done = self.pass(pass, audio, skip, scratch, list, &mut event, &mut stop);
+            let mut done = self.pass(
+                pass, audio, skip, scratch, list, hints, &mut event, &mut stop,
+            );
             done.subtracted = subtracted;
             done.subtract_failed = failed;
             stop |= event(PassEvent::Done(&done)).is_break();
@@ -1739,6 +1936,7 @@ impl<'a> Decoder<'a> {
         skip: usize,
         scratch: &mut CandidateScratch,
         list: &mut DecodeList<'_>,
+        hints: impl HintSource,
         event: &mut impl FnMut(PassEvent<'_>) -> ControlFlow<()>,
         stop: &mut bool,
     ) -> PassReport {
@@ -1763,7 +1961,7 @@ impl<'a> Decoder<'a> {
         .is_break();
         let mut bp_rounds = 0;
         for i in 0..self.sync.kept {
-            let r = self.decode_candidate_with_audio(i, scratch, audio, skip, |stage| {
+            let r = self.decode_candidate_audio_hints(i, scratch, audio, skip, hints, |stage| {
                 *stop |= event(PassEvent::Step {
                     pass,
                     step: PassStep::Candidate(stage),
@@ -1903,6 +2101,205 @@ fn osd_accept(
         hard_errors: distance as u8,
         tier2,
     })
+}
+
+/// How much farther than a whole message the QSO search's own best
+/// codeword (another payload) may be for the whole message to be a decode.
+const FULL_MARGIN: u32 = 4;
+
+/// [`apriori_decode`] with no `seen`.
+const NOT_SEEN: Option<&mut fn(&Found)> = None;
+
+measurement_pub! {
+/// A-priori decoding of one failed candidate on soft bits `llr`, with
+/// `hints` and `ap`: the kinds in the order tried (qso, full, pair, own, cq), each
+/// its hypotheses' best admissible codeword; the first kind whose best is
+/// within its limit is the decode. Nothing on a candidate above the purity
+/// limit. With `seen`, every enabled kind's best is reported to it
+/// whatever its limit and every kind runs (the empty-slot count); the
+/// result is then the decoder's as without it. Generic over `seen` so that, unused, it is
+/// not compiled at all. Public with the `profile` feature only.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn apriori_decode<S: FnMut(&Found) + ?Sized>(
+    llr: &[f32; N],
+    rank: usize,
+    score: i32,
+    hints: &DecodeHints<'_>,
+    ap: &ApConfig,
+    rule: CheckRule,
+    work: &mut Work,
+    mut seen: Option<&mut S>,
+) -> Option<Found> {
+    if hypothesis::tone_purity(llr) > ap.max_purity {
+        return None;
+    }
+    let level = ap.scale * hypothesis::mean_magnitude(llr);
+    let calibrating = seen.is_some();
+    let total = ap.total();
+    let mut out: Option<Found> = None;
+    // The QSO's two calls before its whole messages: a whole message is a
+    // decode only if the QSO's own search (which also finds the reports a
+    // whole message cannot hold) has nothing better (`FULL_MARGIN`).
+    let mut qso_best: Option<Found> = None;
+    for kind in Kind::TRIED {
+        let r = ap.rule(kind);
+        if !hints.enabled(kind) || rank >= usize::from(r.max_rank) || score < r.min_score {
+            continue;
+        }
+        // The kind's hypotheses: up to 8, with their agreement.
+        let mut hyps = [(
+            0.0f32,
+            Hyp {
+                kind,
+                mask: 0,
+                value: 0,
+            },
+        ); 8];
+        let mut n = 0;
+        let mut best: Option<Found> = None;
+        let mut take = |f: Found, best: &mut Option<Found>| {
+            if let Some(s) = seen.as_mut() {
+                s(&f);
+            }
+            if best.map_or(true, |b| f.tested(total) < b.tested(total)) {
+                *best = Some(f);
+            }
+        };
+        match kind {
+            Kind::Full => {
+                if let (Some(own), Some(other)) = (hints.own, hints.other) {
+                    for p in hypothesis::full_payloads(own, other) {
+                        let d = hypothesis::full_distance(llr, p);
+                        if let Some(payload) = Payload::from_bits(p) {
+                            let f = Found {
+                                kind,
+                                payload,
+                                distance: d,
+                                known: 0,
+                                rounds: 0,
+                                agree: 1.0,
+                                bp: false,
+                            };
+                            take(f, &mut best);
+                        }
+                    }
+                }
+            }
+            Kind::Pair => {
+                n = hypothesis::best_pairs(
+                    llr,
+                    hints.pairs,
+                    usize::from(ap.top),
+                    r.min_agree,
+                    &mut hyps,
+                );
+            }
+            Kind::Qso | Kind::Own | Kind::Cq => {
+                let h = match kind {
+                    Kind::Qso => hints
+                        .own
+                        .zip(hints.other)
+                        .map(|(a, b)| Hyp::fields(kind, a, Some(b))),
+                    Kind::Own => hints.own.map(|a| Hyp::fields(kind, a, None)),
+                    _ => Some(Hyp::fields(kind, super::apriori::CQ_C28, None)),
+                };
+                if let Some(h) = h {
+                    let g = h.agreement(llr);
+                    if g >= r.min_agree {
+                        hyps[0] = (g, h);
+                        n = 1;
+                    }
+                }
+            }
+        }
+        let mut buf = [0.0f32; N];
+        for &(agree, h) in &hyps[..n] {
+            let known = h.disagreements(llr);
+            h.apply(llr, level, &mut buf);
+            let mut found = None;
+            if let Ok(d) = decode_soft(&buf, rule, ap.rounds, work.bp()) {
+                if h.keeps(d.payload.bits()) && hypothesis::plain_message(&d.payload) {
+                    found = Some(Found {
+                        kind,
+                        payload: d.payload,
+                        distance: u32::from(d.hard_errors),
+                        known,
+                        rounds: d.rounds,
+                        agree,
+                        bp: true,
+                    });
+                }
+            }
+            if found.is_none() {
+                let o = osd::order1(&buf, work.osd());
+                found = hypothesis::admissible(o.a91, &h).map(|p| Found {
+                    kind,
+                    payload: p,
+                    distance: o.distance,
+                    known,
+                    rounds: 0,
+                    agree,
+                    bp: false,
+                });
+            }
+            if let Some(f) = found {
+                take(f, &mut best);
+            }
+        }
+        if kind == Kind::Qso {
+            qso_best = best;
+        }
+        if let (Kind::Full, Some(f), Some(q)) = (kind, best, qso_best) {
+            if q.payload != f.payload && q.tested(total) <= f.tested(total) + FULL_MARGIN {
+                best = None;
+            }
+        }
+        if let Some(f) = best {
+            if out.is_none() && f.tested(total) <= u32::from(r.limit) {
+                out = Some(f);
+                if !calibrating {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+}
+
+/// Where a candidate decode's a-priori hints come from: [`NoHints`] for
+/// the entry points that take none, or the caller's hints and settings
+/// ([`Hinted`]). A type rather than a value, so that those entry points
+/// compile with no a-priori code in them at all (their machine code is the
+/// decoder's without a-priori decoding).
+trait HintSource: Copy {
+    fn get(&self) -> Option<(&DecodeHints<'_>, &ApConfig)>;
+}
+
+/// No hints ([`HintSource`]).
+#[derive(Clone, Copy)]
+struct NoHints;
+
+impl HintSource for NoHints {
+    #[inline(always)]
+    fn get(&self) -> Option<(&DecodeHints<'_>, &ApConfig)> {
+        None
+    }
+}
+
+/// The caller's hints and settings ([`HintSource`]).
+#[derive(Clone, Copy)]
+struct Hinted<'a, 'h> {
+    hints: &'a DecodeHints<'h>,
+    ap: &'a ApConfig,
+}
+
+impl HintSource for Hinted<'_, '_> {
+    #[inline(always)]
+    fn get(&self) -> Option<(&DecodeHints<'_>, &ApConfig)> {
+        Some((self.hints, self.ap))
+    }
 }
 
 /// One step of a pass, reported by [`Decoder::decode_passes_staged`] as
