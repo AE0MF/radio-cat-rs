@@ -4125,7 +4125,7 @@ settings; nothing was re-chosen.
   above (8.48 × 10⁻⁶ with the measured n); N1 and N2 alone 8.22 × 10⁻⁶.
   The separate-bound sum, not judged, is 1.044 × 10⁻⁵.
 - **Off-air, on the sessions that are now development data** (N2's
-  two sessions and the quiet bench recording of 2026-11-18; causal
+  two sessions and a quiet-band recording of 2026-11-18; causal
   hints; reference depth 3): host three passes 2 604 → 2 685 of 3 388
   (+81, −0; per session +38, +36, +7), one pass 2 073 → 2 093 (+20, −0).
   Ten new decodes outside the reference's depth-2 and depth-3 output
@@ -4360,8 +4360,8 @@ As N2's: one commit that holds C and its tests; shows C's records and
 outputs on the development data above equal to P3's (differences
 explained as N1's freeze record did); records C's SHA, the SHA-256 of
 B's and C's `paired_bench` and `cat-ft8-decode` (x86-64 and AArch64
-aligned builds) and of the Cortex-M33 images, the scripts out of tree
-pinned by SHA-256, the development bounds (below, from C's own records
+aligned builds) and of the Cortex-M33 images, the SHA-256 of every
+measurement script used, the development bounds (below, from C's own records
 under H and M), n re-measured for both populations on C's development
 `crowded` records, and the A76 development timing on `main` under C1's
 rules. It also records:
@@ -4437,8 +4437,8 @@ needs a new plan.
   (at least 160 slots and 600 reference decodes together, at least one
   of them a busy band with 15 or more reference decodes a slot on
   average); if the two fall short, a third is recorded before the
-  freeze, never after C has run on any of them. Each in a new directory
-  outside the off-air folder the corpus tools walk, hashed at once, the
+  freeze, never after C has run on any of them. Each kept apart from
+  the development recordings, hashed at once, the
   reference decoder run once at depth 2 and 3 with its outputs hashed
   and committed; no build of this decoder reads them before C's run.
 - The 800 WAV slots with the generator's transmitted messages.
