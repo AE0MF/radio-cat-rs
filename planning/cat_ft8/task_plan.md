@@ -3937,10 +3937,18 @@ does is unchanged up to the point where it gives up on a candidate.
 6. **Small and the Cortex-M builds.** `SMALL` is never given hints and
    its outputs are byte-identical to B's. The Cortex-M33 `small` image
    keeps B's flash, static RAM and frames, and its emulated instructions
-   per slot are at most B's (the staged event code in the pass changes
-   with the new stage: −0.022% in development); the host image may move
-   by the unhinted path's small code changes (−12 B in development)
-   within N2's S1 limits.
+   per slot equal B's. The entry points that take no hints compile with
+   no a-priori code: the hints reach the candidate decode as a type (no
+   hints, or the caller's), the passes reach it through the same wrapper
+   as in B, and the counting entry point is generic, so the small image's
+   `Decoder::pass` and slot decode are B's machine code. `Stage::Apriori`
+   is listed last, so the other stages keep their index. (P3 ran 0.022%
+   fewer instructions there: its hints were a run-time argument of the
+   pass, which changed how the compiler laid out the unhinted pass; the
+   stage's position was not the cause.) The host image may move by code
+   layout alone (−12 B of flash, −0.003% emulated instructions on the
+   pinned slots without hints, from register allocation in functions the
+   change does not touch) within N2's S1 limits.
 
 ### Hint models for acceptance (fixed now)
 
@@ -4087,6 +4095,66 @@ all, −0.022%) with the same decodes and the same stack high-water mark
 (5 680 B): the staged event code in `Decoder::pass` changed with the
 new stage, and the small image's text is 40 B smaller there.
 
+### Development results re-measured on N2's merged tip (2026-11-22)
+
+C is the port of P3 to N2's merged tip (B = 26438c5, whose code is
+adef925's), with one change of code layout only (S1 in "The change",
+item 6). Every figure was measured again with P3's tools, data and
+settings; nothing was re-chosen.
+
+- **Bench, sets and WAV slots: equal to P3's.** Every bench figure
+  above (by set, block, model, three passes and one pass), G_dev, F_dev,
+  the −17 dB rows, L1–L4, the per-bin test, T1 (`compare --partial
+  --gain` PASS on 11 of 11 sets of each block), the spread set (H 352,
+  M 322), the Watterson set (143), corpus seed 1 (crowded 1 858, sweep
+  603, dt 210, freq 150) and the 800 WAV slots (H +46 / +25, M +45 / +16)
+  reproduce P3's numbers exactly; 0 lost and 0 false throughout. With
+  no hints, C's host records equal B's on `main`, `cap1` and `cap2`
+  (24 500 slots each), and its host and `small` outputs on the WAV slots
+  equal B's; `small` records equal B's on the three blocks.
+- **n and the empty-slot counts: equal to P3's.** n on the bench's
+  `crowded` blocks 13.25 (rank below 10) and 23.54 (two-call kind, ranks
+  10–19). Rank below 10, half B, every kind counted at P3's limits and
+  tests from one run: M 34 499 990, F 0 (nearest within the other tests:
+  full 51, qso 48, pair 48; no own or cq event passes the score and
+  purity tests). Two-call kind at ranks 10–19, both halves: M 69.0 M,
+  F 0 (nearest 48). 256-entry lists on `qv0000`–`qv0199`: F 0 (nearest
+  full 52, qso 56, pair 54).
+- **Joint bound:** N1's and N2's stages F 30 (w 13.94 ÷ 68 999 996),
+  N3's two populations F 0 and F 0: **8.51 × 10⁻⁶** with the n used
+  above (8.48 × 10⁻⁶ with the measured n); N1 and N2 alone 8.22 × 10⁻⁶.
+  The separate-bound sum, not judged, is 1.044 × 10⁻⁵.
+- **Off-air, on the sessions that are now development data** (N2's
+  two sessions and the quiet bench recording of 2026-11-18; causal
+  hints; reference depth 3): host three passes 2 604 → 2 685 of 3 388
+  (+81, −0; per session +38, +36, +7), one pass 2 073 → 2 093 (+20, −0).
+  Ten new decodes outside the reference's depth-2 and depth-3 output
+  (nine in the first session, one in the quiet one, none in the second;
+  none in one pass), every one an a-priori `pair` decode: the
+  maintainer's rule confirms all ten, the identical-message rule nine.
+  B's own outside decodes (not judged): 17 in host three passes, 12
+  confirmed by the maintainer's rule. The net gain is 0.024 of the
+  reference's count, as on the first development recording (O1's gain
+  bound, ⌈0.012 × J⌉, is unchanged).
+- **x86-64 CPU** (paired user + system time, one decode per process, B
+  and C alternating, 800 WAV slots, C under H): host three passes 32.16
+  → 32.62 ms (+0.46 ms, +1.42%; sparse +1.90%, the rest +1.29%); host one
+  pass +1.52%; `small` +0.01%. The Cortex-A76 rows were not re-measured.
+- **Memory:** `peak_bytes` 942 240 for B, for C with no hints and for C
+  under H; maximum resident size equal within 0.3 MB of process noise.
+  Cortex-M33 host image emulated with each pinned slot's development
+  hints: stack high-water 13 268 B against 13 204 B without hints
+  (+64 B); with every kind and hypothesis tried (limits 255) also
+  13 268 B. The a-priori stage's own deepest point is 7 500 B, below the
+  multi-symbol attempt's; `apriori_decode`'s frame is 1 680 B.
+- **Cortex-M33** (`check.sh --stack` passes): the `small` image's flash
+  (102 610 B), static RAM (200 772 B) and every frame equal B's; its
+  emulated instructions on the seven pinned slots equal B's
+  (876 049 423 in all, the same decodes, stack high-water 5 680 B). The
+  host image 115 222 B against 115 234 B, static RAM and frames equal,
+  emulated instructions without hints −0.003%. No FMA and no `f64`
+  helper in either.
+
 ### Implementation
 
 A clean branch from N2's merged tip; the prototypes' history is not
@@ -4229,7 +4297,7 @@ and N2's stages in the same run.
 | G2 | Against the reference | M: K on the `spread-a3` main grid ≥ 0.568 (0.5 × K_dev,M = 0.5 × 1.136); H reported |
 | G3 | Bench gain | `snsa3` pooled crowded+wide+fading new decodes a slot (host three passes), under H ≥ 0.1858 (0.5 × 0.3715) and under M ≥ 0.1783 (0.5 × 0.3565); at or below −17 dB, H ≥ 0.0988 (0.5 × 0.1975) and M ≥ 0.0958 (0.5 × 0.1915) |
 | G4 | Fading | `snsa3` `fading` new decodes a slot (host three passes), under H ≥ 0.2017 (0.5 × 0.4033) and under M ≥ 0.1925 (0.5 × 0.3850) |
-| S1 | Small and Cortex-M | `small` outputs byte-identical to B's on every set; Cortex-M33 `small` image: flash, static RAM and every frame equal to B's, emulated instructions per slot on the pinned inputs ≤ B's; host image: flash ≤ B's + 128 B, no frame above B's + 64 B, static RAM ≤ B's; no FMA, no `f64` helper; `check.sh --stack` passes |
+| S1 | Small and Cortex-M | `small` outputs byte-identical to B's on every set; Cortex-M33 `small` image: flash, static RAM and every frame equal to B's, emulated instructions per slot on the pinned inputs equal to B's; host image: flash ≤ B's + 128 B, no frame above B's + 64 B, static RAM ≤ B's; no FMA, no `f64` helper; `check.sh --stack` passes |
 | L1 | Losses | per configuration and hint model (none, H, M), lost on crowded+wide+fading ≤ 3; `masked`, `edges` ≤ 2 each |
 | L2 | Clean sets | as N1, with no hints and M: `sweep` and corpus sweep 50% points not worse by more than 0.05 dB; corpus crowded, dt, freq lost ≤ 2 each |
 | L3 | Per bin | as N1, under H and M: each 2 dB bin over crowded+wide+fading+masked, and each fdop of `spread-a3`: b − c ≤ 3·√(b + c) |
@@ -4237,7 +4305,7 @@ and N2's stages in the same run.
 | T1 | Bench tool | as N1, under H: `paired_bench compare B C --partial --gain` PASS on every bench set except `loud` and `raw`, its paired CRC-failure test reported, not judged |
 | W1 | 800 WAV slots | no slot loses a decode B has (each configuration and hint model, plain); every gained decode among the generator's transmitted messages (F1) |
 | C1 | A76 CPU | as N1 (`slotcost`, aligned builds, rounds B C then C B, the mean of both; rows as N1's freeze record defined them), C under H: host three passes ≤ +2.0% crowded and ≤ +3.0% sparse; host one pass ≤ +1.0% crowded; small ≤ +1.0% crowded and sparse; (C − B ms per slot) ÷ (new decodes per slot) on the pooled gain slots ≤ B's pass-3 ms per new decode (B being N2's merged tip: N2's pass 3) |
-| M1 | Memory | `peak_bytes` equal to B's in every profile line; maximum resident size ≤ B's + 64 KB (N1's definition); no heap allocation in a hinted decode (the counting allocator's test); the deepest stack of a hinted host decode ≤ the unhinted decode's + 2 048 B, checked by a stack test on x86-64 that the implementation adds (none exists yet; development has only an estimate of about 1.5 KB) |
+| M1 | Memory | `peak_bytes` equal to B's in every profile line; maximum resident size ≤ B's + 64 KB (N1's definition); no heap allocation in a hinted decode (the counting allocator's test); the deepest stack of a hinted host decode ≤ the unhinted decode's + 2 048 B, checked by a stack test on x86-64 that the implementation adds, and on the Cortex-M33 host image emulated with hints on the pinned slots (development: 13 268 B against 13 204 B, +64 B) |
 | X1 | Determinism | as N1, for each hint model: C's A76 records equal C's x86-64 records (timings removed); the pinned decode hashes pass on every CI target |
 | X2 | Identity | with no hints, C's outputs and records byte-identical to B's on every set and configuration; with hints, every pass-1 entry of B is in C with the same payload (its other fields may come from a later confirming decode, as N2's X2) |
 
