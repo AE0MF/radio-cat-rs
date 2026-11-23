@@ -2116,7 +2116,7 @@ measurement_pub! {
 /// its hypotheses' best admissible codeword; the first kind whose best is
 /// within its limit (and, for a whole message, passes
 /// [`ApConfig::full_rival`]'s check) is the decode. Nothing on a candidate
-/// above the purity limit. With `seen`, every
+/// with an erased symbol or above the purity limit. With `seen`, every
 /// enabled kind's best is reported to it whatever its limit and every
 /// kind runs (the empty-slot count); the result is then the decoder's as
 /// without it, except that the rival check is not run (the count is of
@@ -2134,7 +2134,7 @@ fn apriori_decode<S: FnMut(&Found) + ?Sized>(
     work: &mut Work,
     mut seen: Option<&mut S>,
 ) -> Option<Found> {
-    if hypothesis::tone_purity(llr) > ap.max_purity {
+    if hypothesis::has_erased_symbol(llr) || hypothesis::tone_purity(llr) > ap.max_purity {
         return None;
     }
     let m = hypothesis::mean_magnitude(llr);

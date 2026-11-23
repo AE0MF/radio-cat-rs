@@ -222,6 +222,66 @@ fn the_rival_check_refuses_a_whole_message_and_the_pair_kind_finds_the_report() 
 }
 
 #[test]
+fn no_a_priori_decode_on_a_slot_cut_short_or_with_a_missing_start() {
+    // The QSO's report, which the QSO's hints recover from the full slot,
+    // is never an a-priori decode when its candidate has erased symbols:
+    // the slot cut at 12 s (the last data symbols missing; with them in,
+    // or without the rule, the hints recover it), or its first 1.5 s
+    // missing.
+    let (s, sent) = qso_slot();
+    let (own, other) = calls();
+    let pairs = [[own, other], [other, own]];
+    let h = DecodeHints {
+        kinds: DecodeHints::PARTY,
+        own: Some(own),
+        other: Some(other),
+        pairs: &pairs,
+    };
+    let full = run(&s, Some((&h, &ApConfig::HOST)));
+    assert!(full
+        .0
+        .iter()
+        .any(|d| d.0 == sent[0].bits() && d.9.is_some()));
+    let mut cut = s.clone();
+    cut.truncate(144_000);
+    let got = run(&cut, Some((&h, &ApConfig::HOST)));
+    assert!(got.0 == run(&cut, None).0, "cut short");
+    assert!(got.0.iter().all(|d| d.9.is_none()));
+    // A missing start: `skip` samples not given.
+    let skip = 18_000;
+    let mut w = Work::new(Band::DEFAULT);
+    let mut dec = w.decoder(DecodeConfig::HOST);
+    let mut store = vec![Decode::EMPTY; HOST_DECODES];
+    let mut scratch = Box::new(CandidateScratch::new());
+    let mut late = s.clone();
+    late[..skip].fill(0.0);
+    let mut plain_audio = late.clone();
+    let mut list = DecodeList::new(&mut store);
+    dec.decode_passes(&mut plain_audio, skip, &mut scratch, &mut list);
+    let plain: Vec<u128> = list
+        .finish_payloads()
+        .iter()
+        .map(|d| d.payload.bits())
+        .collect();
+    let mut list = DecodeList::new(&mut store);
+    dec.decode_passes_hinted(
+        &mut late,
+        skip,
+        &mut scratch,
+        &mut list,
+        &h,
+        &ApConfig::HOST,
+        go,
+    );
+    let got = list.finish_payloads();
+    assert!(got.iter().all(|d| d.apriori().is_none()), "missing start");
+    assert_eq!(
+        got.iter().map(|d| d.payload.bits()).collect::<Vec<_>>(),
+        plain
+    );
+}
+
+#[test]
 fn hinted_pass_one_fed_in_blocks_then_hinted_further_passes_equal_decode_passes_hinted() {
     // The streaming form: pass 1 fed as `i16` blocks and its candidates
     // decoded with `decode_candidate_hinted`, then

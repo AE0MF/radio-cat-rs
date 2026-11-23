@@ -2912,3 +2912,49 @@ fn the_rival_decision_is_the_exact_minimums() {
         }
     }
 }
+
+/// A candidate with an erased symbol (three soft bits of exactly 0) is
+/// given up with no hypothesis tried, though the same soft bits with that
+/// symbol in decode.
+#[test]
+fn nothing_is_tried_on_a_candidate_with_an_erased_symbol() {
+    use crate::message::pack;
+    let sent = pack("K1ABC W9XYZ -11", &mut NoHashes).unwrap();
+    let cw = crate::ldpc::encode(crate::crc::append_crc(&sent));
+    let mut llr = [0.0f32; N];
+    for (i, l) in llr.iter_mut().enumerate() {
+        *l = if cw.bit(i) == 1 { -1.0 } else { 1.0 };
+        // Weak and partly wrong: the plain decode's case.
+        if i % 5 == 0 {
+            *l *= -0.3;
+        }
+    }
+    let own = DecodeHints::call("K1ABC").unwrap();
+    let other = DecodeHints::call("W9XYZ").unwrap();
+    let hints = DecodeHints {
+        kinds: Kind::Qso.bit(),
+        own: Some(own),
+        other: Some(other),
+        pairs: &[],
+    };
+    let mut work = Box::new(Work::new());
+    let run = |llr: &[f32; N], work: &mut Work| {
+        apriori_decode(
+            llr,
+            0,
+            0,
+            &hints,
+            &ApConfig::HOST,
+            CheckRule::SumProduct,
+            work,
+            NOT_SEEN,
+        )
+        .map(|f| f.payload)
+    };
+    assert_eq!(run(&llr, &mut work), Some(sent));
+    for sym in [0, 30, 57] {
+        let mut e = llr;
+        e[3 * sym..3 * sym + 3].fill(0.0);
+        assert_eq!(run(&e, &mut work), None, "symbol {sym}");
+    }
+}

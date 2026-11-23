@@ -467,6 +467,26 @@ fn hints_add_a_priori_decodes_with_the_host_settings() {
 }
 
 #[test]
+fn hints_are_not_used_on_a_slot_cut_short() {
+    // The QSO's report is recovered from the whole slot; cut at 12 s its
+    // candidate has erased symbols, so no hypothesis is tried on it (the
+    // output is the plain decode's).
+    let (s, _) = qso_slot();
+    let path = write("cut.wav", &s[..144_000], 12_000);
+    let hints = temp("cut.hints");
+    std::fs::write(
+        &hints,
+        "kinds 11111\nown K1ABC\nother W9XYZ\npair W9XYZ K1ABC\n",
+    )
+    .unwrap();
+    let got = lines(&decode_cmd(&path, &["--hints", hints.to_str().unwrap()]));
+    assert_eq!(got, lines(&decode_cmd(&path, &[])));
+    assert!(got.iter().all(|l| l.get("ap").is_none()));
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_file(hints).unwrap();
+}
+
+#[test]
 fn hints_mistakes_are_errors() {
     let (s, _) = qso_slot();
     let path = write("hint-errors.wav", &s, 12_000);

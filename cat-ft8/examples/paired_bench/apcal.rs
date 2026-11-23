@@ -166,11 +166,17 @@ fn count_slot(
             if !failed {
                 continue;
             }
-            cal.runs += 1;
             let c = dec.candidates()[i];
             let spec = dec.spectrogram();
             let (fr, fb) = refine(spec, &c);
             let mut llr = [0.0f32; N];
+            // A candidate with an erased symbol is not run on (nor
+            // counted): the same rule as the decoder's.
+            soft_bits_amplitude_at(spec, &c, fr, fb, full.llr_scale, &mut llr);
+            if cat_ft8::decode::hypothesis::has_erased_symbol(&llr) {
+                continue;
+            }
+            cal.runs += 1;
             let mut agree_now = [-2.0f32; KINDS];
             let mut lines = String::new();
             let soft_now = std::cell::Cell::new(0u8);

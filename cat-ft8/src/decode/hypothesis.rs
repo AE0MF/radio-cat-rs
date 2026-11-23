@@ -479,6 +479,16 @@ pub fn plain_message(p: &Payload) -> bool {
     p.is_plain_standard() && !r_grid && unpack(p, &mut NoHashes).is_ok()
 }
 
+/// Whether a data symbol of `llr` is erased: its three soft bits exactly 0
+/// (outside the audio given, or all eight tones equal). A-priori decoding
+/// does not run on such a candidate: the empty-slot count is of full
+/// slots, and over an erased bit belief propagation's distance (which
+/// leaves it out) and the others (which decide it as 0) would differ.
+pub fn has_erased_symbol(llr: &[f32; N]) -> bool {
+    llr.chunks_exact(3)
+        .any(|s| s[0] == 0.0 && s[1] == 0.0 && s[2] == 0.0)
+}
+
 /// A codeword's payload if it is a decode of `hyp` before the distance
 /// test: not zero, CRC holding, keeping the fixed bits, a plain standard
 /// message ([`plain_message`]).
@@ -800,6 +810,24 @@ mod tests {
             let p = Payload::from_bits(packed(text)).unwrap();
             assert_eq!(admissible(crc::append_crc(&p), &hyp), Some(p), "{text}");
         }
+    }
+
+    #[test]
+    fn an_erased_symbol_is_three_soft_bits_of_zero() {
+        let mut llr = codeword_llr(packed("K1ABC W9XYZ -11"), 1.0);
+        assert!(!has_erased_symbol(&llr));
+        // One or two zero bits of a symbol are not an erasure.
+        llr[30] = 0.0;
+        llr[31] = -0.0;
+        assert!(!has_erased_symbol(&llr));
+        llr[32] = 0.0;
+        assert!(has_erased_symbol(&llr));
+        // Nor three zero bits across two symbols.
+        let mut llr = codeword_llr(packed("K1ABC W9XYZ -11"), 1.0);
+        llr[31..34].fill(0.0);
+        assert!(!has_erased_symbol(&llr));
+        llr[171..].fill(0.0);
+        assert!(has_erased_symbol(&llr));
     }
 
     #[test]

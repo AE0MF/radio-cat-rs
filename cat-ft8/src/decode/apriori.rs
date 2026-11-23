@@ -31,8 +31,9 @@
 //! all 174 bits is a decode. A whole-message hypothesis needs no search:
 //! its codeword's distance is tested, and with [`ApConfig::HOST`] it must
 //! also be nearer the soft bits than every other message of the same two
-//! calls ([`ApConfig::full_rival`]). An a-priori decode is listed as a
-//! tier-2 decode: it is subtracted before a later pass only
+//! calls ([`ApConfig::full_rival`]). Nothing is tried on a candidate with
+//! an erased symbol (outside the audio given). An a-priori decode is
+//! listed as a tier-2 decode: it is subtracted before a later pass only
 //! once a decode that relies on no hypothesis confirms it.
 //!
 //! The hints ([`DecodeHints`]) and the settings ([`ApConfig`]) are given
