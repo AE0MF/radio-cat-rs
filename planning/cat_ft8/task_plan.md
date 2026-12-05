@@ -4411,6 +4411,187 @@ on the development spread set, host: H 80/360, M 50/360. K_dev =
 S_dev × 360 ÷ (J − B), J − B = 316 − 272 = 44: H 1.818 (reported), M
 1.136. L_dev and Q_dev are 0 for every configuration and model.
 
+### Freeze record (2026-12-05)
+
+The maintainer approved the freeze on 2026-12-05. **C** is 20548e8, five commits on 26438c5:
+ca6bb18, e169b2f, ada2e0d, d193c6a and 20548e8. **B** is 26438c5 (N2 merged). The plan text
+is this commit's parent, 22b79ea, with the two amendments of 2026-11-22 and 2026-11-23. On
+C's tip and on each of its commits, rustfmt, clippy (all features, default, and thumbv8m with
+no default features) with warnings denied, the tests (release, `profile`, no `std`) and docs
+with warnings denied all pass. Rust 1.75 builds the library with B's two warnings.
+
+The acceptance runs use exactly these binaries. The x86-64 builds are aligned as in C1, made
+from `git archive` extractions at one path with N2's `Cargo.lock` (bca0b2bc…), rustc 1.93.0.
+The AArch64 builds are aligned too, made on the A76 with the same `Cargo.lock`, rustc 1.99.1;
+C's AArch64 binaries were built from a tree that differs from C's only in a comment of one
+test file. The Cortex-M33 images come from `check.sh` at one extraction path, every file
+touched so that nothing is reused from another build.
+
+| Binary | B | C |
+|---|---|---|
+| x86-64 `cat-ft8-decode` | 1df51fc30b1fa769c45a155e693e151fb5ede677782d1a7fbc4737f0e6d871d3 | d8da039a17d92d01f2d9c5b38ca4a256c2f6c3e5767aa64460437eae57fcbfab |
+| x86-64 `paired_bench` | 849aa38ef51632f3be6e381135ed46ba520516a005d487d0ba6fc9aa8e2b2b82 | d531aa7c5b4d53a9d8b6108345be1bc16bfec169faa47adb0fa0ba41d7bf3d68 |
+| AArch64 `cat-ft8-decode` | f507496c0eeec1411b009f32fb8d22d1cf019183778603ce529faa988a8e4fdf | b3ca2377d769ccff14d7cd6899623601fa86154a69fa699515caae6c0a57c395 |
+| AArch64 `paired_bench` | 68d60f3e6062ad50ab02eb7e5d41caa405aca2fb20699efcd25e0c287febac97 | d3739007bb8329a27fc7efe95bf819d1807becd6b8fa03142bf7ef5ea99d6b47 |
+| Cortex-M33 small image | 0df6bb89596ecde1809f8a24ddefd8b32e2238aebe5f00462dece9bcfb40c613 | 5531152fc2f115718452a8ec11aa1135c856d33a7cd4447fcac54697a0f86fd1 |
+| Cortex-M33 host image | b3296b8517e437e8c9d243902cfee5bfe127837c4ac61bbd41ad090194e3abd4 | 6f760bd92291bd09b9ee2e57fdcfedc09577941733e83a2e15c6c27cc02d4d53 |
+
+Every measurement script used is pinned by the SHA-256 of a manifest listing each one,
+11075a5e0da655955ef45d9fbb518e092ac3d8da47249d1fcb10893b4eeb2ca3. `ft8sim` and `jt9` are the
+same files as N1's and N2's.
+
+**The amendments' choices.** The rival check uses δ = 0 at the whole-message limit L = 44,
+chosen by the first amendment's rule. Every grid point was admissible, and δ = 0 kept the
+largest H gain. The second amendment chose no parameter. **The gain criteria keep P3's fixed
+development bounds**, by the maintainer's decision of 2026-11-24:
+
+| Bound | H | M |
+|---|---|---|
+| G_dev (pooled crowded+wide+fading) | 0.3715 | 0.3565 |
+| G_dev at or below −17 dB | 0.1975 | 0.1915 |
+| F_dev (`fading`) | 0.4033 | 0.3850 |
+| S_dev (spread set) | 80/360 | 50/360 |
+| K_dev | 1.818 (reported) | 1.136 |
+
+L_dev and Q_dev are 0. G1–G4 therefore stand as written in "Criteria".
+
+For information only (not used to judge), C's own records give, with the bench hints seeded
+by set, block and index as the second amendment fixes them:
+
+| Bound | H | M |
+|---|---|---|
+| G_dev | 0.3720 | 0.3525 |
+| G_dev at or below −17 dB | 0.2035 | 0.1925 |
+| F_dev | 0.4000 | 0.3800 |
+| S_dev | 80/360 | 50/360 |
+
+**C on the development data (x86-64).** Gained / lost / false against B, judged against the
+generator's messages:
+
+| Data | H host | H one pass | M host | M one pass |
+|---|---|---|---|---|
+| bench `main` | +3 510 / 0 / 0 | +2 800 / 0 / 0 | +2 153 / 0 / 0 | +1 412 / 0 / 0 |
+| bench `cap1` | +3 553 / 0 / 0 | +2 798 / 0 / 0 | +2 229 / 0 / 0 | +1 418 / 0 / 0 |
+| bench `cap2` | +3 524 / 0 / 0 | +2 806 / 0 / 0 | +2 203 / 0 / 0 | +1 424 / 0 / 0 |
+| bench `snsa2` | +3 554 / 0 / 0 | +2 811 / 0 / 0 | +2 207 / 0 / 0 | +1 425 / 0 / 0 |
+| 800 WAV slots | +43 | +22 | +42 | +13 |
+| development spread set | +80 | +80 | +50 | +50 |
+| corpus seed 1 Watterson / crowded / sweep / dt / freq | +51 / +41 / +66 / 0 / 0 | +51 / +3 / +66 / 0 / 0 | +28 / +39 / +30 / 0 / 0 | +28 / +1 / +30 / 0 / 0 |
+| seed 102 sweep / dt / freq / crowded | +66 / 0 / 0 / +35 | +66 / 0 / 0 / +5 | +25 / 0 / 0 / +34 | +25 / 0 / 0 / +1 |
+| `spread-a2` / `spread-a2x` / `spreadlow-a2` | +207 / +60 / 0 | +207 / +60 / 0 | +136 / +32 / 0 | +136 / +32 / 0 |
+
+Every cell is 0 lost and 0 false. T1 passes on all 11 sets of every block.
+
+**What the second amendment's two rules changed.**
+- Among the WAV sets, only the 800 WAV slots changed. They are 12.5 s partial slots, and late
+  signals there have erased symbols: H +46 → +43 and M +45 → +42.
+- Every other WAV set is byte for byte as before.
+- The causal off-air outputs are byte-identical too.
+
+**Identity.**
+- **Interface changes.** The interface, the decision-only rival check and no soft bits for
+  ranks 10–19 under M change no decision. C's records and outputs equal those of the code with
+  the two rules alone on every development set: the bench under H and M, three passes and one
+  pass (98 000 slots each), the stress set (four runs of 210 000 slots), every WAV set and the
+  off-air sessions.
+- **No hints.** With no hints, C's host and `small` records equal B's on `main` and `snsa2`,
+  and its outputs equal B's on every development WAV set.
+- **AArch64 (X1).** C's AArch64 records and outputs equal its x86-64 ones:
+  - bench `main` with no hints, H, M, H one pass and `small`, 24 500 slots each;
+  - the 800 WAV slots with no hints, H, M and `small`.
+
+**Stress set `ptn1`** (development; 210 000 slots, H):
+- **A-priori false decodes:** 0, with and without the rival check, in three passes and in
+  one.
+- **Bound:** at 95% that is 1.43 × 10⁻⁵ per slot.
+- **Other false decodes:** the set's 4 false decodes are plain decodes, the same 4 B's code
+  makes with no hints.
+- **Whole-message decodes:** all 3 079 are right.
+
+**Off-air, causal hints** (N2's two sessions and a quiet-band recording of 2026-11-18):
+- host three passes: 2 604 → 2 685 of 3 388 (+81, −0);
+- one pass: 2 073 → 2 093 (+20, −0);
+- ten new decodes fall outside the reference's depth-2 and depth-3 output, all a-priori pair
+  decodes. The maintainer's rule confirms all ten; the identical-message rule confirms nine.
+
+**Budget.** C's counter applies the erasure rule, so it counts only the candidates the stage
+runs on. n is measured on C's `crowded` records: 9.7706 for every kind at rank below 10, and
+17.5194 for the two-call kind at ranks 10–19.
+
+| Blocks | Population | Lists | M | F | Nearest |
+|---|---|---|---|---|---|
+| `snsa2e0001–3000` | every kind, rank below 10 | 64 or 256 entries | 46 541 620 | 0 | full 51, qso 49 |
+| `snsa2e0001–3000` | two-call kind, ranks 10–19 | 64 or 256 entries | 47 215 284 | 0 | 55 |
+| half B | every kind, rank below 10 | – | 23 266 943 | 0 | – |
+| both halves | two-call kind, ranks 10–19 | – | 47 210 211 | 0 | – |
+
+The joint 95% bound uses N1's and N2's stages (F 30, w 13.94 ÷ 68 999 996):
+- with the `snsa2e` counts: **8.46 × 10⁻⁶** at either list length, within 1 × 10⁻⁵;
+- with the `qv` counts: 8.54 × 10⁻⁶.
+
+The rival check is not in the counter, so the count bounds it.
+
+**Cost and memory.**
+
+A76 development timing on `main` (C1's rules; rounds B C then C B, every run valid):
+
+| Row | B | C | Change | Bound |
+|---|---|---|---|---|
+| host, crowded | 79.05 ms | 79.50 ms | +0.57% | +2.0% |
+| host, sparse | 28.755 ms | 29.079 ms | +1.13% | +3.0% |
+| host one pass, crowded | 16.6 ms | 16.6 ms | +0.00% | +1.0% |
+| small, crowded | 10.1 ms | 10.1 ms | +0.00% | +1.0% |
+| small, sparse | 12.509 ms | 12.546 ms | +0.30% | +1.0% |
+| marginal | B pass 3: 8.02 ms per new decode | 1.21 ms per new decode | – | ≤ B |
+
+C1 passes on `main`. Also measured, and reported only:
+- **256-entry lists:** +0.4% against 64-entry lists.
+- **Rival check per call on the A76:** at most 0.30 ms to refuse and 4.8 ms to accept; its
+  exact form is at most 6.7 ms.
+- **Every kind forced at limit 255:** 79.5 → 90.9 ms a slot.
+
+Cortex-M33 (S1; `check.sh --stack` passes):
+- **`small` image:** flash (102 610 B), static RAM (200 772 B) and every frame equal B's. Its
+  emulated instructions on the seven pinned slots also equal B's: 876 049 423, with the same
+  decodes and a 5 680 B stack.
+- **Host image:** 12 B smaller, static RAM and frames equal.
+- **No FMA**, and no `f64` helper.
+
+M1:
+- **No heap allocation.** The counting allocator's test passes, a whole-message decode
+  included.
+- **x86-64:** a hinted decode's deepest stack is that of a plain decode (0 B extra), with a
+  whole-message decode among the slots.
+- **Cortex-M33 host image with hints:** stack 13 252 B against 13 204 B (+48 B).
+
+**Acceptance names** re-checked unused on both test machines on 2026-11-25: `snsa3`, `snsa3e*`,
+seed 103, `spread-a3`, `spread-a3x`, `spreadlow-a3` and `ptn3`.
+
+**The two new off-air sessions** were recorded by the maintainer on 2026-11-21
+(`261121_173734_TS-570D`) and on 2026-11-23 (`261123_201932_TS-570D`), and are kept apart
+from the development recordings. No build of this decoder has read either one. Before C runs
+on them:
+- the manifest of every file's SHA-256 is committed;
+- the reference decoder is run once at depth 2 and 3, and the SHA-256 of its outputs is
+  committed.
+
+Both go in the commit that records the generated acceptance data, as "Freeze point" requires
+for the generated sets. They are not part of this record. O1 is judged on these two sessions
+as written.
+
+**Acceptance procedure.** Every step is as fixed in "Acceptance data", "Criteria" and
+"Budget":
+1. Generate `snsa3`, `snsa3e0001–3000`, seed 103 (`sweep`, `dt`, `freq`, `crowded`),
+   `spread-a3`, `spread-a3x`, `spreadlow-a3` and the stress block `ptn3`.
+2. Hash every one, run the reference decoder on the spread sets and the off-air sessions,
+   and commit those hashes and outputs before any output of C exists.
+3. Run C and B once with the binaries above. The configurations are `host`, `host,passes=1`
+   and `small`. The hint models are none, H and M (`small`: none only), and the off-air
+   sessions get the causal hints.
+4. Count F2 on `snsa3e0001–3000` with 64-entry and 256-entry lists.
+5. Judge every row of "Criteria" mechanically, with `ptn3` judged by F1. Nothing is
+   re-chosen after the data.
+
 ### Acceptance data (reserved 2026-11-12)
 
 Fresh, generated after the freeze, never seen by this decoder before
