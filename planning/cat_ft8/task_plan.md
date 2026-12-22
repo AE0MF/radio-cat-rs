@@ -4634,6 +4634,108 @@ and per decode its kind (`ap`). The empty-slot counts are made in tree
 by the bench's counter, which counts each kind and population and N1's
 and N2's stages in the same run.
 
+### Acceptance data as generated (2026-12-22)
+
+The maintainer approved the acceptance run on 2026-12-22. The data below was generated that day, after
+the freeze and before any run of B or C on it. The sets are:
+- `spread-a3` (900 slots, seed `spread-a3`) and its reported points (fdop 0.2 and 3 Hz at −16 dB, 200 slots,
+  seed `spread-a3x`);
+- `spreadlow-a3` (2 000 slots, seed `spreadlow-a3`);
+- the corpus seed-103 sets (`sweep` 1 050, `dt` 210, `freq` 150, `crowded` 80).
+
+None is clipped, and every slot's transmitted message is kept. Every file was hashed, then the reference
+decoder was run once at depth 3 and once at depth 2 on the spread sets, with absolute paths. One manifest
+of every set's and every reference output's SHA-256 has SHA-256
+7e9e3845b8caf79870990b1592ffd05c440a570b8da9ea769f7085b275e48905. The reference outputs' SHA-256:
+
+| Output | Depth 3 | Depth 2 |
+|---|---|---|
+| `spread-a3` | d3751f328fbf18978704c32a929bf6302e546cad17c58849c77cf7194ffa11e9 | aa9e5bda2ac3e07fabe59f5874739fd940feace7c23b8fbeebcd27d37af3b85d |
+| `spread-a3x` | cbc339adc12a902d0c65a4fbeb819af18e6b1451704185ea3d67ea7fcffcd36b | 634a46e94d147aa51e847b3976a3b0320165a53ada88c2cf8a4c57f5b6f6c630 |
+| `spreadlow-a3` | 9cb6031fdecce4e75d0e5b7a3bf95b47be4ac61d26387f7c396b7ab70b9d6b76 | 8d5ee7d24d4a9bf0f744b67c274c11f556e82f57d2c901dbe87e7fc279cd6f7a |
+
+The files' write protection is not enforced by their file system, so these hashes are checked before and
+after every run. A mismatch voids the set.
+
+The reference decoded these of the sent messages (depth 3 / depth 2): `spread-a3` 792 / 765 of 900,
+`spread-a3x` 189 / 185 of 200, `spreadlow-a3` 0 / 0 of 2 000. By point on the main grid, 100 each, depth 3
+(J) / depth 2:
+
+| fdop | −18 dB | −16 dB | −14 dB |
+|---|---|---|---|
+| 0.5 Hz | 82 / 72 | 98 / 95 | 98 / 98 |
+| 1 Hz | 73 / 69 | 99 / 97 | 100 / 100 |
+| 2 Hz | 45 / 38 | 97 / 96 | 100 / 100 |
+
+At −16 dB the reported points give 0.2 Hz 98 / 97 and 3 Hz 91 / 88. Messages the reference printed that
+were not sent: `spread-a3` 4 / 1, `spread-a3x` 3 / 0, `spreadlow-a3` 8 / 0.
+
+J = 792 is scored as N1's and N2's was: one correct decode that the reference printed only with a trailing
+"?" marker (fdop 1 Hz, −18 dB) counts as a miss. Counting it would give 793. Fixed before C is run: G2 uses
+J = 792.
+
+**The bench blocks** `snsa3`, `snsa3e0001–3000` and `ptn3` are not files. The pinned bench makes them in
+the run from their names, as it made N1's and N2's blocks: each slot's seed comes from its set, block and
+index, and the noise from `libm`. Every record carries the slot's sample hash. B's and C's records of each
+slot must agree on it, and so must C's x86-64 and AArch64 records (X1).
+
+**Correction to the freeze record (2026-12-22).** The freeze record's sentence "`ft8sim` and `jt9` are the
+same files as N1's and N2's" is wrong:
+- N1 and N2 used WSJT-X 3.0.0-rc1 (Debian package 3.0.0~rc1+repack-2build1):
+  - `ft8sim` 5410d34febdd5f7d91f472f0138a18b369fba58e6ee7125e6ca5eddd04829997;
+  - `jt9` 2a70c26b7ecab80ed94f925b9cbb5c206b8687e300b642f9b125eb358dfd85e3.
+- The test machine's WSJT-X was upgraded to 3.0.2 (Debian package 3.0.2+dfsg-2) on 2026-11-19, before the
+  freeze.
+- The upstream 3.0.0-rc1 release package holds different files:
+  - `ft8sim` 2238ac1b70b5a6478919ae9926587aca5906839f8f3d661f545268c14e86fe59;
+  - `jt9` a872f9ccdbb676d27f82a092a85348aaf80f88bb71f0a0071417e1d63d50bdce.
+
+  So N1's and N2's files could not be used again.
+
+By the maintainer's decision of 2026-12-22, every set above was made, and its reference run, with the
+installed 3.0.2:
+- `ft8sim` 380b4753bf872473655ed596fb2141abb27353ab56e881c25ea8572ab6f854aa;
+- `jt9` cbec59cb9d02a7dd413d79bbbb287648767a2fb20d7094f2b69ed49b80685d07.
+
+The two new off-air sessions' `reference.jsonl` is 3.0.2 output too, made by the recorder. G2's bound comes
+from the development reference of 3.0.0-rc1 and is not changed.
+
+**The two new off-air sessions** were recorded by the maintainer on 2026-11-21 and 2026-11-23 (20 m, none
+clipped), and are kept apart from the development recordings. Each has a manifest of every file's SHA-256:
+the WAV slots, the 48 kHz originals, `slots.jsonl`, `session.json`, and `reference.jsonl`, the reference
+decoder's depth-2 and depth-3 output. Both verify against their manifests:
+
+| Session | Slots | Reference, depth 2 / depth 3 | Manifest SHA-256 | `reference.jsonl` SHA-256 |
+|---|---|---|---|---|
+| 2026-11-21 | 79 | 1 080 / 1 135 | 53fab95d72dd81e263b3e8126d621c149fef506df37bdcc4d790ad192fba039d | 7ac47ee93317fc481b575358161583f12b46b23c8883bddd418cb6cb65b99710 |
+| 2026-11-23 | 78 | 1 531 / 1 595 | 6c693af33e9fe58dd6fafc5cb72e73bb654b88038f9c4406430eb39f6c8c72e5 | 7e2a2f75904941ec4b1a4cede85d5100d62720c6eeb13549970620277db8b1dc |
+
+Together they hold 2 730 depth-3 reference decodes, and the 2026-11-23 session is a busy band at 20.4 a
+slot. They have 157 slots, against the "at least 160" of "Acceptance data". The maintainer waived the
+shortfall on 2026-12-22, before any run of C on the sessions.
+
+The 2026-11-21 session's own note says it was recorded for N5, a later round. The freeze assigns it to N3's
+acceptance, and no build of N5 has read it. No build of this decoder has read either session.
+
+**Readings fixed before C runs.** Each of these is fixed by the plan's text or by N2's acceptance:
+- **Off-air hints.** Each slot's list is built as "Hint models for acceptance" fixes it: distinct, most
+  recent first, at most 256 entries. The development script listed the slots oldest first with no limit.
+  Its lists are run and reported alongside, not judged.
+- **Reference lines.** In O1, "the reference" is read as N2's acceptance read it, in both of N2's readings:
+  - every line of `reference.jsonl`;
+  - without the lines the reference flags as a-priori decodes.
+
+  Both must pass. A reference line's trailing "?" marker is removed before matching.
+- **n_c and n_p.** Each is measured on C's `snsa3` `crowded` records with no hints, and under H and M; the
+  largest judges.
+- **G3.** "New decodes a slot" is read both as the gained decodes a slot (the development method) and as
+  the net (gained − lost); both must pass.
+- **X2.** "Every pass-1 entry of B is in C with the same payload" is read as written. An entry whose
+  payload is present with other fields that differ passes, and is reported.
+- **L3.** Applied to every configuration and hint model.
+- **R1.** K's difference is read as N2's acceptance read it: as a share of J, and from N1's base. The
+  smaller difference judges.
+
 ### Criteria (C against B; applied mechanically)
 
 | ID | Criterion | Pass if |
