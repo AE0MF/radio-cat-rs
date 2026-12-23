@@ -4840,6 +4840,75 @@ gains stated as the claim, and the acceptance numbers. **On FAIL:**
 nothing merges; the branch is kept; the failed rows are recorded as
 measured; the next step is the maintainer's. **Incomplete:** as N1.
 
+### Acceptance result (2026-12-23)
+
+Run once, with the binaries and scripts the freeze record pins, on the
+data in "Acceptance data as generated" and the two off-air sessions,
+and judged mechanically. As written, the result is **FAIL on three
+rows (F1, O1, M1)**; every other row passed.
+
+| Row | Result | Figures |
+|---|---|---|
+| F1 | FAIL as written | one off-air decode outside reading S of the reference, unconfirmed (below); 0 new false decodes on every synthetic set, `spreadlow-a3`, the 800 WAV slots and the partner set (a-priori decodes there: H full 3 256, qso 17 141, M pair 8 526, all among the transmitted messages) |
+| O1 | FAIL as written | host, pooled: reading A J 2 730, B 2 003 → C 2 080 (+77, −0), 12 outside, all confirmed; reading S J 2 670, B 2 003 → C 2 077 (+74, −0), 15 outside, 1 unconfirmed. One pass: +20, −0 under both readings against ⌈0.012 × J⌉ = 33; 4 outside, all confirmed |
+| M1 | FAIL as written | x86-64 maximum resident size: host +44 KB, H +44 KB, but host one pass +88 KB and small +88 KB against +64 KB; `peak_bytes` equal on every line; A76 +0 KB everywhere; no heap in a hinted decode; hinted stack +96 B (x86-64 test), +48 B (Cortex-M33 host image, 13 252 B against 13 204 B) |
+| F2 | PASS | 64-entry and 256-entry lists alike: N1's and N2's stages F 31, M 68 999 996, n_c 13.705; rank below 10 F 0, M 46 531 006, n_p 9.670; qso ranks 10–19 F 0, M 47 212 379, n_p 17.492; joint 8.557 × 10⁻⁶ (separate sum 1.004 × 10⁻⁵, not judged); every kind 0 |
+| R1 | PASS | host and small +0, −0; M +125, −0, K +0.1547 (share of J) / +0.3360 (from N1's base) |
+| G1 | PASS | H +200, −0 (≥ 100); M +140, −0 (≥ 63); gained ≥ lost at every fdop |
+| G2 | PASS | M: K = 1.0938 (J 792, B 664, C 804; ≥ 0.568); H 1.5625 |
+| G3 | PASS | H 0.4250 a slot (≤ −17 dB 0.2325); M 0.4025 (0.2180) |
+| G4 | PASS | H 0.5017; M 0.4800 |
+| S1 | PASS | `small` identical; Cortex-M33 `small` flash, RAM, frames and instructions per slot (876 049 423) equal; host image flash −12 B; no FMA or `f64` helper; `check.sh --stack` passes |
+| L1–L4, T1, W1 | PASS | no losses anywhere; sweep 50% shift 0.000 dB with no hints, −0.706 dB under M; WAVs H +43, M +42, one pass +22 / +13, 0 lost; T1 20 rows |
+| C1 | PASS | host crowded +0.82%, sparse +1.33%; one pass +0.00%; small +0.00% / +0.30%; 1.529 ms per new decode against B's 8.150 |
+| X1, X2 | PASS | A76 records and WAV outputs equal x86-64's for every model; no hints identical to B; with hints every one of B's pass-1 entries (74 427 bench, 151 588 partner set) in C with the same payload |
+
+Off-air, per session (causal hints, host three passes, reading A):
+2026-11-21 J 1 135, B 861 → C 895 (+34, −0), 6 outside, all confirmed;
+2026-11-23 J 1 595, B 1 142 → C 1 185 (+43, −0), 6 outside, all
+confirmed. One pass: +13, −0 and +7, −0, 2 outside each, confirmed.
+Reading S: +33 and +41; the one unconfirmed decode is in the first
+session.
+
+**Causes of the failed rows.** The data was complete for every row
+(every run finished, none void in the judged set).
+
+- F1 and O1 host, reading S: the decode is `CQ KO6HEB CM87`, slot
+  175615 of the 2026-11-21 session, 1 315.6 Hz. The reference decoded
+  the same message in that slot at 1 315 Hz, but only as an a-priori
+  line (`a1`); it is the only line with that call in the session.
+  Reading S removes such lines, so C's decode falls outside it and its
+  call appears nowhere else, which rule (a) needs. Under reading A it
+  is inside the reference. The check works as fixed; the failure comes
+  from reading S, which drops the reference's own a-priori decodes.
+- O1 one pass: a real shortfall against the bound as written. The
+  decoder gains +20, −0 (0.73% of J); the development recordings'
+  one-pass rate predicted about 16 here. The bound ⌈0.012 × J⌉ was
+  derived from the development recording's three-pass gain and applied
+  to one pass unchanged.
+- M1 one pass and `small`, x86-64: a real measured difference from code
+  size. C's x86-64 decode binary is 49 688 B larger (835 624 →
+  885 312 B), and its extra resident text pages add 44 KB; `peak_bytes`
+  is equal on every line, so no buffer or heap changed. B's host three-
+  pass runs already use 44 KB more than its one-pass runs, so the same
+  growth stays within +64 KB there. On the A76 the difference is 0.
+
+**Disclosed changes during the run.** The off-air hint lists keep only
+calls the pinned C binary's own hints parser accepts: the first host
+causal run on the second session stopped on 8 slots with "not a plain
+standard call" from free-text words, and was void. Every causal run was
+then repeated; the runs that had finished reproduced byte for byte. The
+variant with the development recording's list-making script is void on
+that session and reported only. The partner set exists only in C, so
+its base is C with no hints. Two analysis scripts gained a count after
+the pin (n_p for F2, the M33 frame list for S1), and S1's frame
+comparison now removes the v0 mangling's impl disambiguator, which
+differs between B and C for the same 40-byte frame. No bound, binary or
+data changed.
+
+FAIL as written: nothing merges; the branch is kept; the next step is
+the maintainer's.
+
 ### Interactions
 
 Each later round re-derives its development bounds on the merged head,
