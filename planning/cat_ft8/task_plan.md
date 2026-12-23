@@ -3771,9 +3771,1168 @@ and fail every attempt.
 
 ### After N2
 
-N3 and N4 as in "After N1". Off-air on development data after N2: 90
-of 109 (estimate for N2 was 90–93); development spread set 272 of 316
-(86%; estimate 85–90%).
+N3 is planned in "N3: a-priori decoding" below; N4 as in "After N1".
+Off-air on development data after N2: 90 of 109 (estimate for N2 was
+90–93); development spread set 272 of 316 (86%; estimate 85–90%).
+
+## N3: a-priori decoding (planned 2026-11-12)
+
+The third round of the sensitivity programme. It changes results;
+nothing in it has been run on acceptance data. Every number below is on
+development data and says so. The development base is N2's frozen
+change (adef925); the round's base B is N2's merged tip (see
+"Ordering"): 26438c5, whose code is adef925's (the merge added planning
+records only).
+
+### Why
+
+After N2 (development data) the host decodes 90 of the reference's 109
+on the off-air recording. Of the 19 misses, 6 are decodes the reference
+decoder printed with its a-priori marker: it used knowledge of the
+message format (CQ in the first field) to decode them. Hints of that
+kind are free to a station: whether it is in a QSO and with whom, and
+which call pairs it has decoded in the last minutes. QEX §6 describes
+a-priori decoding; ADR 0024's provenance table lists it as later, to
+be measured for the false decodes it adds. N3 adds it
+for the host presets, on candidates every earlier attempt has failed,
+with each hypothesis's false-decode rate counted on empty slots.
+
+### What development data showed before the change was fixed
+
+x86-64 unless said, development data only: the bench blocks `main`,
+`cap1`, `cap2`; the empty blocks `qv0000`–`qv2999` (6.9 M slots), split
+into half A (`qv0000`–`qv1499`, used to choose) and half B
+(`qv1500`–`qv2999`, counted only); the corpus's seed-1 sets and its
+Watterson set; the off-air recording; the 800 WAV slots; the 360-slot
+development spread set. N1's acceptance data is development data and
+was not used. Base adef925. Two development prototypes, kept off this
+branch; the second one's final form, called P3, is the design fixed
+below.
+
+- **Hints are borrowed, the settings travel with them.** In the first
+  prototype the settings were in `DecodeConfig`: the small image grew
+  56 B of flash and its `decode_a_slot` frame 64 B, with no hints ever
+  given. Moved into `DecodeHints`, the small image's flash (102 610 B),
+  static RAM (200 772 B) and `decode_a_slot` frame (2 624 B) equal
+  adef925's; the host Cortex-M33 image was 12 B smaller (S1 below
+  allows that within N2's limits).
+- **The acceptance distance is taken over all 174 bits.** A codeword is
+  tested against the candidate's hard decisions over every bit: the
+  bits the hypothesis does not fix plus the fixed bits where the
+  received bits disagree with the hypothesis. Over the unknown bits
+  only, a hypothesis is imposed on its fixed bits however strongly the
+  signal contradicts them, and noise passes it: at the same limits half
+  B gave F = 27 accepted codewords (bound 1.5 × 10⁻⁵ per slot, above
+  the whole budget). Over all 174 bits it gave F = 1, then 0 with the
+  purity test below. ("After N1" said "over the unknown bits"; this
+  replaces it.)
+- **Soft bits: the amplitude attempt's only.** Running the hypotheses on
+  the first attempt's soft bits as well gave 6–8% more a-priori decodes
+  for twice the cost and one more accepted codeword on half B.
+- **Rank.** R = 10 (the candidates OSD-1 already runs on); R = 20 for
+  every kind gave about 5% more for twice the work, and at rank 19 the
+  whole-message kind accepted one wrong ending (73 where a signal
+  carried a report; a second candidate of a signal already decoded).
+  Rank 20 is kept for the two-call kind only: on the bench +48, +45, +55
+  decodes (`main`, `cap1`, `cap2`), none lost, none false; on all 6.9 M
+  empty slots at ranks 10–19 (nothing chosen on them) 0 accepted
+  codewords, the nearest at distance 48 and 50.
+- **Pairs.** The 2 pairs of the list whose fixed bits agree best with
+  the soft bits are tried; 4 gave nothing more.
+- **Agreement prefilter.** A partial hypothesis is tried only if its
+  fixed bits' agreement with the soft bits, Σ s·llr ÷ Σ |llr| over the
+  fixed bits (s the hypothesis's sign), reaches the kind's minimum. It
+  cuts the work about 5×; without it the cost was +30% instructions
+  (+60% on sparse slots).
+- **Carriers.** Every accepted pair codeword at distance ≤ 44 and every
+  cq one at ≤ 31 on half A and half B was on a steady carrier
+  (carrier, strong-carrier and clipped empty slots), tone purity
+  0.85–1.0: CQ-like payloads have long runs of zero bits and hold one
+  tone for many symbols, which a carrier matches. The cq events left
+  (distance 32–40) were on plain noise, sync score ≤ 3 636 (median
+  2 955, p99 3 594, largest 3 963 over every event); 93% of true cq
+  a-priori decodes on the bench score ≥ 3 700.
+- **Hint models** (fixed below) make the gains: under H (party to a
+  QSO) most new decodes are of the two-call kind; under M (monitoring)
+  about half as many. The sweep and spread gains under H are an "own
+  QSO" case: the slot's one signal is the simulated partner.
+
+**Chosen after seeing development data** (disclosed; the acceptance
+data is the first fresh test of each):
+- R = 10, the amplitude soft bits, the top 2 pairs, and the agreement
+  minimum 0.4: on bench `main`.
+- Every distance limit and the pair kind's agreement minimum 0.7: on
+  half A.
+- The whole-message kind's 4-bit margin over the two-call search: added
+  after bench `sweep` showed 5 wrong RR73/73 decodes on signals that
+  carried reports or locators.
+- The purity limit 0.5 and the sync-score floor 3 700 (cq and own): on
+  half A.
+- The cq limit 37: aimed at the off-air recording's three a-priori CQ
+  decodes of the reference (all three recovered at 37, none at 26);
+  half A's nearest cq event after the purity and score tests is at 41.
+- The two-call kind's rank 20: after the whole-message error at rank
+  19 on the bench; its empty-slot count (both halves) was made after
+  the choice.
+
+### The change (fixed)
+
+Host presets only (host three passes and host one pass). Everything N2
+does is unchanged up to the point where it gives up on a candidate.
+
+1. **Where it runs.** On a candidate that every earlier attempt failed
+   (N1's two, N2's multi-symbol attempt where it ran), when the caller
+   gives hints with settings: rank below **10** in its pass (the
+   two-call kind: below **20**); tone purity — the share of the 58 data
+   symbols whose hard-decided tone is the most common one — at most
+   **0.5**, else no kind is tried.
+2. **Soft bits.** The tone-amplitude soft bits of N1's second attempt
+   (taken again where a later attempt overwrote them, or where the
+   candidate had none: ranks 10–19). A hypothesis sets its fixed bits'
+   soft values to ±**3** × the mean magnitude of the soft bits; then
+   belief propagation for **30** rounds; on failure OSD-1 on the same
+   soft bits. A result counts only if it keeps every fixed bit, passes
+   the CRC, unpacks without hashed calls, and its codeword lies within
+   the kind's distance of the hard decisions over **all 174 bits**.
+3. **Kinds,** tried in this order; the first acceptance wins. A standard
+   message (`i3` 1) is `c28 r1 c28 r1 R1 g15 i3`; the fixed bits are
+   `c28 r1` per fixed call and `i3`.
+
+   | Kind | Hypothesis | Fixed bits | Agreement minimum | Distance limit | Also |
+   |---|---|---|---|---|---|
+   | qso | own call, other call | 61 | 0.4 | 46 | rank < 20 |
+   | full | own other `RRR` / `RR73` / `73` | 77 | – | 44 | its codeword's distance must be more than 4 bits below the qso search's best codeword with another payload |
+   | pair | a pair of the caller's list (first field may be CQ), the best 2 by agreement | 61 | 0.7 | 44 | – |
+   | own | own call in the first field | 32 | 0.4 | 36 | sync score ≥ 3 700 |
+   | cq | CQ in the first field | 32 | 0.4 | 37 | sync score ≥ 3 700 |
+
+   The whole-message kind needs no search: its three codewords are
+   computed and their distances tested.
+4. **Not subtracted until confirmed.** An a-priori decode is listed and
+   not subtracted before the next pass. N1's rule for tier-2 decodes
+   covers it: a later decode of the same payload that relies on neither
+   tier 2 nor a hypothesis takes the entry's place and is subtracted.
+5. **API.** The settings are carried with the hints, not in
+   `DecodeConfig`, so a decoder never given hints carries none of it:
+   ```rust
+   pub struct DecodeHints<'h> {
+       pub kinds: u8,                 // bit kind − 1 per enabled kind
+       pub own: Option<u32>,          // c28 of a standard call
+       pub other: Option<u32>,
+       pub pairs: &'h [[u32; 2]],     // [first field, second field]
+       pub config: Option<ApConfig>,  // None: no a-priori decoding
+   }
+   impl DecodeHints<'_> { pub fn call(text: &str) -> Option<u32> }
+   ApConfig::HOST                     // the values above
+   Decoder::decode_passes_hinted(audio, skip, scratch, list, Option<&DecodeHints>, event)
+   Decode::apriori() -> u8            // kind used, 0 for none
+   ```
+   `no_std`, no heap: the pair list is in the caller's storage. The
+   decode command takes `--hints FILE` (lines `kinds`, `own`, `other`,
+   `pair A B`) and prints the kind of an a-priori decode. Measurement
+   settings (other soft-bit sets, the unknown-bit distance, subtraction
+   on own evidence, a trace field) may stay in `ApConfig` for the bench,
+   off in `HOST`. The arithmetic is rule 3's (`f32` `+ − × ÷`, no FMA,
+   no `f64`, no square root).
+6. **Small and the Cortex-M builds.** `SMALL` is never given hints and
+   its outputs are byte-identical to B's. The Cortex-M33 `small` image
+   keeps B's flash, static RAM and frames, and its emulated instructions
+   per slot equal B's. The entry points that take no hints compile with
+   no a-priori code: the hints reach the candidate decode as a type (no
+   hints, or the caller's), the passes reach it through the same wrapper
+   as in B, and the counting entry point is generic, so the small image's
+   `Decoder::pass` and slot decode are B's machine code. `Stage::Apriori`
+   is listed last, so the other stages keep their index. (P3 ran 0.022%
+   fewer instructions there: its hints were a run-time argument of the
+   pass, which changed how the compiler laid out the unhinted pass; the
+   stage's position was not the cause.) The host image may move by code
+   layout alone (−12 B of flash, −0.003% emulated instructions on the
+   pinned slots without hints, from register allocation in functions the
+   change does not touch) within N2's S1 limits.
+
+### Hint models for acceptance (fixed now)
+
+The gains depend on the hints, so the hints are fixed before any
+acceptance data exists, by this text and by the bench code at C's SHA.
+Each slot's hints are drawn from its transmitted messages with a
+generator seeded by the slot's set name and index, so a new set's
+hints are new.
+
+- **H, party to one QSO in the slot.** All five kinds. own and other:
+  the two calls of one of the slot's non-CQ messages, chosen uniformly
+  (own the first field, other the second); a slot with none gets two
+  random plain calls (own never CQ). Pair list: each transmitted
+  message's pair (both orders for two calls; (CQ, call) for a CQ) is in
+  the list with chance **0.65** (measured on the off-air recording: 65%
+  of decodes had their pair among the previous minute's decodes),
+  filled to **64** entries with random pairs of plain calls from the
+  bench's message generator, then shuffled.
+- **M, monitoring only.** Kinds pair and cq; no own or other call; the
+  pair list as in H.
+- **Off-air, causal.** Kinds pair and cq (the sessions are receive
+  only, so no own call). The session is decoded slot by slot in time
+  order; a slot's list is built from the same run's decodes (same
+  binary, same configuration) of the previous **8** slots: (A, B) and
+  (B, A) for a decoded "A B …", (CQ, A) and (CQ, B) as well, and (CQ, X)
+  for "CQ X …"; plain standard calls only; distinct, most recent first,
+  at most **256** entries (the development recording never exceeded
+  about 60).
+
+Criteria on gains are judged separately under H and M. M is the
+conservative claim and the one the ADR states first; H is the party
+scenario and is reported with it.
+
+### Development results of the fixed change (x86-64)
+
+P3 implements the fixed change; its decodes are what C must reproduce
+at the freeze. B here is adef925. P2 is P3 without rank 20 for the
+two-call kind; P1 is the first prototype (cq limit 26, pair 40, no
+purity or score test). Every figure below is P3's unless it names P2
+or P1.
+
+| Data | B | H | M | Reference (depth 3) |
+|---|---|---|---|---|
+| off-air recording (of the reference's 109), causal hints, host / one pass | 90 / 87 | – | 96 / 93 (one pass: P2) | 109 |
+| development spread set (360), host | 272 | 352 (+80) | 322 (+50) | 316 |
+| corpus Watterson set (180) | 92 | 143 (+51) | 117 (P1) | 119 |
+| corpus seed 1: crowded (2 000), sweep (1 050), dt (210), freq (150) | 1 817, 537, 210, 150 | 1 858, 603, 210, 150 | – | – |
+| 800 WAV slots, host / one pass | 10 892 / 7 814 | +46 / +25 | +45 / +16 | – |
+
+Every row: 0 lost and 0 false against the transmitted messages. The
+causal off-air hints are pair and cq, the kinds of M. Off-air, the
+host's six new decodes are all in the reference's list, three of them
+its a-priori CQ decodes; one more decode is outside the reference's
+output: a CQ the reference decoded in the two previous slots of the
+same parity at the same frequency (within 1 Hz).
+
+Bench, gained (`main` / `cap1` / `cap2`; 0 lost and 0 false in every
+set, configuration and model; `raw` and the empty bench sets decode
+nothing in either):
+
+| Set | H, three passes | M, three passes | H, one pass | M, one pass |
+|---|---|---|---|---|
+| crowded | +38 / +43 / +38 | +35 / +42 / +36 | +22 / +28 / +13 | +10 / +11 / +5 |
+| wide | +439 / +474 / +459 | +426 / +455 / +434 | +47 / +36 / +46 | +23 / +18 / +21 |
+| fading | +266 / +242 / +268 | +252 / +231 / +258 | +64 / +36 / +65 | +34 / +14 / +45 |
+| masked | +126 / +124 / +103 | +84 / +86 / +71 | +110 / +103 / +100 | +52 / +45 / +44 |
+| sweep | +2 530 / +2 549 / +2 525 | +1 242 / +1 293 / +1 238 | +2 530 / +2 549 / +2 525 | +1 242 / +1 293 / +1 238 |
+| edges | +6 / +9 / +10 | +4 / +7 / +9 | +6 / +9 / +10 | +4 / +7 / +9 |
+| quiet2 | +35 / +37 / +39 | +31 / +36 / +37 | +23 / +25 / +13 | +11 / +9 / +5 |
+| quiet4 | +36 / +38 / +35 | +32 / +37 / +34 | +23 / +25 / +12 | +11 / +10 / +4 |
+| loud | +40 / +40 / +39 | +36 / +39 / +37 | +24 / +28 / +12 | +11 / +14 / +4 |
+| **total** | +3 516 / +3 556 / +3 516 | +2 142 / +2 226 / +2 154 | +2 849 / +2 839 / +2 796 | +1 398 / +1 421 / +1 375 |
+
+New decodes a slot, host three passes (`main` / `cap1` / `cap2`):
+
+| Row | H | M |
+|---|---|---|
+| pooled crowded+wide+fading (2 000 slots) | 0.3715 / 0.3795 / 0.3825 | 0.3565 / 0.3640 / 0.3640 |
+| the same, transmitted SNR at or below −17 dB | 0.1975 / 0.2165 / 0.2060 | 0.1915 / 0.2075 / 0.1955 |
+| `fading` (600 slots) | 0.4433 / 0.4033 / 0.4467 | 0.4200 / 0.3850 / 0.4300 |
+
+Host one pass, pooled crowded+wide+fading: H 0.0665 / 0.0500 / 0.0620,
+M 0.0335 / 0.0215 / 0.0355; most of the three-pass gain comes in the
+later passes. By kind over the three blocks (P2, H): qso 6 365, pair
+3 075, full 855, cq 144, own 0 (own is subsumed by qso when the other
+call is known). Under H and M, host and one pass: L1's sets lost 0;
+per 2 dB bin b = 0 everywhere (the worst b − c − 3·√(b + c) is −6.2);
+quiet2 and quiet4 lost 0; corpus seed-1 crowded, dt, freq lost 0 (H).
+`paired_bench compare B C --partial --gain` under H passes on every
+set of the three blocks, `loud` and `raw` included, its paired
+CRC-failure test equal on every set. `small`: byte-identical on
+`main`, `cap1`, `cap2` and the WAV slots.
+
+Empty slots, per-kind counted (P2's rules for ranks below 10, which
+P3 keeps; the two-call kind at ranks 10–19 counted on its own). Each
+slot its own hints: a random own and other call (own never CQ) and 64
+random pairs. U95 is the exact one-sided Poisson bound, n the
+population's candidates per slot on the bench's `crowded` blocks
+(`main`, `cap1`, `cap2`, 1 800 slots; the same under every hint model,
+since an a-priori decode runs only after failure and is not subtracted
+on its own evidence), M those counted on the empty slots:
+
+| Population | Slots | n (measured; used) | M | F (by kind) | U95(F) × n / M |
+|---|---|---|---|---|---|
+| all kinds, rank < 10 | half B, 3.45 M | 13.25; 13.7956 (the OSD runs a slot, larger) | 34.5 M | 0 (each kind 0) | 1.198 × 10⁻⁶ |
+| qso, ranks 10–19 | both halves, 6.9 M | 23.54; 23.62 (an earlier count, larger) | 69.0 M | 0 | 1.025 × 10⁻⁶ |
+| **N3** | | | | | **2.22 × 10⁻⁶** |
+
+With the measured n the bounds are 1.151 × 10⁻⁶ and 1.022 × 10⁻⁶
+(2.17 × 10⁻⁶). With N2's development bound (6.748 × 10⁻⁶): **8.97 ×
+10⁻⁶** per slot, within the budget of 1 × 10⁻⁵. With 256-entry pair
+lists at P3's limits on `qv0000`–`qv0199` (460 000 slots, M = 4.60 M):
+0 accepted by any kind (the nearest: full 52, qso 56, pair 54; none
+for own or cq), a bound of 8.98 × 10⁻⁶ that is too loose to judge by,
+so F2's 256-entry count on 6.9 M slots is the first useful one. On
+signal data a 256-entry list changed bench `main` under M by −4 of
+1 968 (P1).
+
+Cost. Cortex-A76 (aligned builds, rounds B C then C B, every run
+valid), under H: host three passes on the 200 crowded 40-signal slots
+79.1 → 79.6 ms (+0.6%); host on the 300 sparse WAV slots 28.77 →
+29.15 ms (+0.38 ms, +1.3%); host one pass 16.6 → 16.6 ms; small
+crowded 10.1 → 10.1 ms, small sparse 12.52 → 12.53 ms (+0.07%). About
+2.6 ms per new decode on the crowded slots (0.45 ms ÷ 0.17 new decodes
+a slot, the count from P2's run; P3 adds none on `crowded`), against
+15.5 ms per new decode of B's pass 3. x86-64 user instructions on the
+800 WAV slots (P2): +1.15%, sparse +1.45%; P3 +0.36% more. By kind on
+sparse slots (P1): pair and cq most of it, the two-call kinds little.
+
+Memory: `peak_bytes` 942 240 for B, for C with no hints and for C
+under H (three WAV slots); maximum resident size B 3 936 / 3 932 KB, C
+under H 3 952 / 3 968 KB (+16 / +36 KB); no heap, no new buffers.
+About 1.5 KB of stack in the a-priori frame (two copies of the 174
+soft bits and the hypotheses) is an estimate: no test measures a
+hinted decode's stack yet. `Decoder` within its size test's 232 B.
+
+Cortex-M33 (`check.sh --stack` passes): the small image's flash
+(102 610 B), static RAM (200 772 B) and every frame (`decode_a_slot`
+2 624 B) equal B's; the host image 115 222 B against 115 234 B
+(−12 B), static RAM equal; no FMA and no `f64` helper in either.
+Emulated on the seven pinned WAV slots, the small image runs 25 000–
+32 000 fewer instructions a slot (875 852 063 against 876 048 236 in
+all, −0.022%) with the same decodes and the same stack high-water mark
+(5 680 B): the staged event code in `Decoder::pass` changed with the
+new stage, and the small image's text is 40 B smaller there.
+
+### Development results re-measured on N2's merged tip (2026-11-22)
+
+C is the port of P3 to N2's merged tip (B = 26438c5, whose code is
+adef925's), with one change of code layout only (S1 in "The change",
+item 6). Every figure was measured again with P3's tools, data and
+settings; nothing was re-chosen.
+
+- **Bench, sets and WAV slots: equal to P3's.** Every bench figure
+  above (by set, block, model, three passes and one pass), G_dev, F_dev,
+  the −17 dB rows, L1–L4, the per-bin test, T1 (`compare --partial
+  --gain` PASS on 11 of 11 sets of each block), the spread set (H 352,
+  M 322), the Watterson set (143), corpus seed 1 (crowded 1 858, sweep
+  603, dt 210, freq 150) and the 800 WAV slots (H +46 / +25, M +45 / +16)
+  reproduce P3's numbers exactly; 0 lost and 0 false throughout. With
+  no hints, C's host records equal B's on `main`, `cap1` and `cap2`
+  (24 500 slots each), and its host and `small` outputs on the WAV slots
+  equal B's; `small` records equal B's on the three blocks.
+- **n and the empty-slot counts: equal to P3's.** n on the bench's
+  `crowded` blocks 13.25 (rank below 10) and 23.54 (two-call kind, ranks
+  10–19). Rank below 10, half B, every kind counted at P3's limits and
+  tests from one run: M 34 499 990, F 0 (nearest within the other tests:
+  full 51, qso 48, pair 48; no own or cq event passes the score and
+  purity tests). Two-call kind at ranks 10–19, both halves: M 69.0 M,
+  F 0 (nearest 48). 256-entry lists on `qv0000`–`qv0199`: F 0 (nearest
+  full 52, qso 56, pair 54).
+- **Joint bound:** N1's and N2's stages F 30 (w 13.94 ÷ 68 999 996),
+  N3's two populations F 0 and F 0: **8.51 × 10⁻⁶** with the n used
+  above (8.48 × 10⁻⁶ with the measured n); N1 and N2 alone 8.22 × 10⁻⁶.
+  The separate-bound sum, not judged, is 1.044 × 10⁻⁵.
+- **Off-air, on the sessions that are now development data** (N2's
+  two sessions and a quiet-band recording of 2026-11-18; causal
+  hints; reference depth 3): host three passes 2 604 → 2 685 of 3 388
+  (+81, −0; per session +38, +36, +7), one pass 2 073 → 2 093 (+20, −0).
+  Ten new decodes outside the reference's depth-2 and depth-3 output
+  (nine in the first session, one in the quiet one, none in the second;
+  none in one pass), every one an a-priori `pair` decode: the
+  maintainer's rule confirms all ten, the identical-message rule nine.
+  B's own outside decodes (not judged): 17 in host three passes, 12
+  confirmed by the maintainer's rule. The net gain is 0.024 of the
+  reference's count, as on the first development recording (O1's gain
+  bound, ⌈0.012 × J⌉, is unchanged).
+- **x86-64 CPU** (paired user + system time, one decode per process, B
+  and C alternating, 800 WAV slots, C under H): host three passes 32.16
+  → 32.62 ms (+0.46 ms, +1.42%; sparse +1.90%, the rest +1.29%); host one
+  pass +1.52%; `small` +0.01%. The Cortex-A76 rows were not re-measured.
+- **Memory:** `peak_bytes` 942 240 for B, for C with no hints and for C
+  under H; maximum resident size equal within 0.3 MB of process noise.
+  Cortex-M33 host image emulated with each pinned slot's development
+  hints: stack high-water 13 268 B against 13 204 B without hints
+  (+64 B); with every kind and hypothesis tried (limits 255) also
+  13 268 B. The a-priori stage's own deepest point is 7 500 B, below the
+  multi-symbol attempt's; `apriori_decode`'s frame is 1 680 B.
+- **Cortex-M33** (`check.sh --stack` passes): the `small` image's flash
+  (102 610 B), static RAM (200 772 B) and every frame equal B's; its
+  emulated instructions on the seven pinned slots equal B's
+  (876 049 423 in all, the same decodes, stack high-water 5 680 B). The
+  host image 115 222 B against 115 234 B, static RAM and frames equal,
+  emulated instructions without hints −0.003%. No FMA and no `f64`
+  helper in either.
+
+### Amendment: the whole-message kind's rival check (2026-11-22)
+
+Run once on N2's acceptance data (development data now, see "Freeze
+point"), C made 2 false decodes under H on `snsa2`, both of the
+whole-message kind at tested distance 44 (its limit): `OWN OTHER RRR`
+on slots that sent the same two calls with `+05` (`masked`) and with a
+grid (`sweep`). M made none. The 4-bit margin over the two-call search
+did not stop either: that search had not found the transmitted message.
+The maintainer chose to tighten the whole-message kind, choose the new
+parameter on development data, and then freeze. This amendment is fixed
+before any figure of the changed decoder exists.
+
+**The change.** Only the whole-message kind (`full`) changes; the other
+kinds, their order and every other setting stay as fixed above.
+- **Rival check.** When the whole-message kind's best codeword W (own
+  call, other call and `RRR`, `RR73` or `73`) passes its distance limit
+  and the 4-bit margin, it is compared with every other message of the
+  same two calls: the same `c28 r1 c28 r1` and `i3`, any other `R1 g15`
+  that unpacks (grids, `R` grids, reports, `R` reports, the blank third
+  field and the other two whole messages; 65 533 payloads, all
+  enumerated). The metric is the soft distance from the candidate's
+  soft bits (the same amplitude soft bits the kind is tested on),
+  D(p) = Σ |llr_i| over the 174 bits where p's codeword differs from
+  the hard decisions (the maximum-likelihood order for these messages).
+  W is a decode only if min over the rivals of D(p) − D(W) > δ × m, m
+  the mean magnitude of the soft bits. The codewords of the same calls
+  differ by a linear map of the 16 `R1 g15` bits, so the 65 533 rivals
+  are walked in Gray-code order from 16 difference codewords, with no
+  table and no heap; the check runs only on a whole message that
+  would otherwise be accepted.
+- **Parameters.** δ on the grid {0, 1, 2, 3, 4, 5, 6, 8, 10, 12}; the
+  whole-message distance limit L on {44, 42, 40, 38, 36}, lowered only if
+  no δ on the grid meets the rule at L = 44.
+- **Not changed:** M (pair and cq) never runs the whole-message kind,
+  so its outputs do not depend on δ or L and must be byte-identical to
+  C's before this amendment; the same holds for the causal off-air hints
+  (pair and cq), with no hints, and for `small`.
+
+**The rule for choosing them, on development data only.** The data: the
+development sets of "What development data showed" (the bench blocks
+`main`, `cap1`, `cap2`, the corpus's seed-1 sets and its Watterson set,
+the 800 WAV slots, the development spread set; the off-air recording)
+and N2's acceptance data, all development data now: the bench block
+`snsa2`, corpus seed 102, `spread-a2`, `spread-a2x`, `spreadlow-a2` and
+N2's two off-air sessions. N1's acceptance sets are not used. `snsa2`
+is used for the choice: the freeze uses fresh acceptance data under
+unused names (`snsa3`, `snsa3e*`, seed 103, `spread-a3`, `spread-a3x`,
+`spreadlow-a3`, two new off-air sessions) as "Acceptance data"
+requires, so a set used to choose is never the one that judges.
+- A pair (δ, L) is admissible if it gives 0 false decodes by F1's rule
+  on every one of those sets under H and under M, host three passes and
+  host one pass.
+- Among the admissible pairs at the largest admissible L, δ is the one
+  with the largest H gain: the sum over those signal sets of gained −
+  lost against B, H, host three passes. Ties go to the larger δ.
+- Every grid point at L = 44 is run; a lower L only if none is
+  admissible there.
+- The empty-slot counts are not used to choose. The check and a lower
+  limit only remove whole-message decodes, so the whole-message kind's
+  count without the check (as counted, F 0, nearest 51 on half B) bounds
+  it; that count, n, M and the joint bound are reported again with the
+  choice.
+
+The chosen values and their figures are recorded with the freeze; the
+development bounds above are re-derived from C's records with the
+chosen values (G_dev, F_dev, S_dev and K_dev under H may change; under
+M they cannot).
+
+### Amendment: the fix round after the reviews (2026-11-23)
+
+The reviews of C (477c1d6's code) found two places where the code does
+not do what "The change" says, a bench hint seed that does not follow
+"Hint models", and work the decisions do not need. This amendment is
+fixed before any figure of the changed decoder exists. It chooses no
+parameter: every change below is a rule with no value to tune, so no
+development set is used to choose anything.
+
+**Changes to decode behaviour** (results may change; development data
+only):
+1. **No a-priori decoding on a candidate with an erased symbol.** A data
+   symbol is erased when its three soft bits are exactly 0: the symbol
+   lies outside the audio the decoder was given (a slot cut short, a
+   missing start, input skipped as missing, a candidate whose symbols run
+   past either end of the slot), or all eight of its tones have the same
+   value. Such a candidate is given up as before, with no hypothesis
+   tried. Why this and not one distance for every path: the empty-slot
+   count is made on full slots, so its candidates have no erased symbol;
+   with the rule, every candidate the a-priori stage runs on is of the
+   kind the count measures, with no new population. Belief
+   propagation's distance leaves out a bit of exactly 0, while OSD-1, the
+   fixed bits' disagreements and the whole message's distance decide it
+   as 0; over an erased symbol's bits that made a codeword found by
+   belief propagation nearer than the same codeword found by OSD-1 (on a
+   slot cut at about 13 s, 6 against 17 to 30 bits). Without erased
+   symbols the four agree except on a single soft bit of exactly 0 where
+   two tones tie, which occurs in full slots and so in the count as it
+   runs. The empty-slot counter applies the same rule (it calls the same
+   function), so it counts only the candidates the stage runs on: M and n
+   are counted again (half B, the two-call kind's ranks 10–19, and n on
+   the bench's `crowded` blocks).
+2. **Admissible means a plain standard message.** A codeword is a decode
+   of a hypothesis only if its payload is a standard message (`i3` 1)
+   with neither call hashed, both `/R` bits clear, and not `R` with a
+   grid, on every path (belief propagation and OSD-1) and every kind.
+   This is "unpacks without hashed calls" of "The change", item 2, as
+   the maintainer's outside-decode rule reads it: a hashed call, a `/R`
+   call and `R` with a grid never confirm, so an a-priori decode of one
+   off-air could only fail O1. It only removes decodes.
+3. **The bench's hints are seeded by the slot's set, block and index**,
+   as "Hint models" fixes them, and no longer by the transmitted
+   payloads alone (two slots that sent the same messages, and every slot
+   of a set with nothing sent, had the same hints). The model itself is
+   unchanged, except that a message that is not a standard message (free
+   text, below) gives no call to the hints. Every bench figure under H
+   and M changes with it; the WAV sets' hint files do not.
+
+**Changes that must not change any decision** (shown by records and
+outputs byte-identical to those of C with changes 1–3 alone, or, where
+those are the subject of the run, by equal decisions):
+- The rival check stops as soon as its answer is known: the threshold
+  D(W) + δ × m is set before the walk, a rival's sum stops at the first
+  bit that takes it past the threshold, and the walk ends at the first
+  rival at or under it. The 58 leading payload bits, the same in every
+  rival, are summed once. The sums are the same additions in the same
+  order as before, so with δ = 0 every decision is the one before. The
+  exact least rival distance is kept for measurement only.
+- Under M (no own or other call) the stage no longer computes soft bits
+  for ranks 10–19, where no kind it enables can run.
+- The library's interface changes shape (the hints and the settings are
+  separate arguments, the kind is a type, each kind's settings are one
+  record, measurement settings are under `profile`), a hinted entry
+  point for passes 2 and on is added, and the decode command and the
+  bench call the plain entry points when no hints are given.
+
+**A stress set for the whole-message kind** (development data; reported,
+not judged). Empty slots cannot measure the confusion the rival check
+exists for: the QSO partner sends a message of the two calls that is not
+a whole message, and the whole-message kind takes it for one. Set
+`partner`: each slot one signal at 200–2 800 Hz, dt −0.3…+0.7 s and an
+SNR uniform in −24…−10 dB, two random plain calls A and B, and by slot
+index in turn one of seven messages: `A B` with a report (−24…+9 dB), with
+`R` and a report, with a grid, `RRR`, `RR73`, `73`, or a free text of the
+partner's last over (`TNX 73 GL`, `TU 73 GL`, `73 TNX QSO`, `GL 73`,
+`TNX FER QSO`) that carries neither call. Decoded host three passes and
+one pass under H (the bench's model: own A and other B where the message
+is a standard one, random calls for free text, where any calls are the
+QSO's equally), once with the rival check and once without it. A decode
+is false if its payload is not the slot's. The development block is
+**`ptn1`**, 210 000 slots (30 000 of each message): with 0 false the
+one-sided 95% bound is 3.0 ÷ 210 000 = 1.43 × 10⁻⁵ per slot, and 2.5 ×
+10⁻⁵ per slot of the four messages that are not whole messages, below
+the rate before the check on `snsa2` (2 in 24 500 slots under H). The
+acceptance block **`ptn3`** (the same set, 210 000 slots) is made after
+the freeze with the other acceptance data and judged by F1 (0 false
+decodes under H, host three passes and one pass, with the check).
+
+**What is measured again with the changed decoder**, as "Development
+results re-measured" did: every development set and N2's sets under H
+and M, host three passes and one pass (gained, lost, false); the causal
+off-air hints on N2's two sessions and the quiet-band recording; with no
+hints, identity with B (bench, WAV sets, host and `small`); S1 on the
+Cortex-M33, with B's images rebuilt at C's build path; M1; the
+empty-slot counts and n, and the joint bound; C1 and X1 on the A76; and
+the rival check's cost per call and its worst case per slot on x86-64
+and the A76, and C1's rows with 256-entry pair lists (reported). A false
+decode on any development set by F1's rule, or a joint bound above 1 ×
+10⁻⁵, stops the round, and the next step is the maintainer's.
+
+### Implementation
+
+A clean branch from N2's merged tip; the prototypes' history is not
+merged. One thing per commit, CI passing on each: `DecodeHints`,
+`ApConfig` and the hinted pass calls with no kind enabled (outputs
+byte-identical to B's, Cortex-M33 sizes as S1); the hypotheses, the
+agreement, the tone purity and the 174-bit distance, with tests; the
+a-priori stage and the kinds; the subtraction rule extended to
+a-priori decodes; `Decode::apriori()` and the decode command's
+`--hints`; the bench's hint models (H, M, causal) and its empty-slot
+counter per kind and population; a stack test of a hinted host decode
+(M1's bound); `ApConfig::HOST`. Then reviews of the
+whole change, a fix round for what they find, and the freeze.
+
+### Ordering
+
+N3's implementation branch starts from N2's merged tip, after N2's
+acceptance and merge; nothing of N3 is built on an unaccepted N2. If N2
+fails or is not merged, this plan does not start: its development
+figures are against N2's change, and the round is planned again on the
+head as it then stands. If N2's merged tip decodes differently from
+adef925 on the development data, P3's development run is repeated on it
+before the freeze (same settings, nothing re-chosen) and the bounds
+below are re-derived from that run.
+
+N2 was accepted and merged (26438c5). Its tip's code is adef925's, so
+B decodes as the development base did; P3's development run was
+nevertheless repeated on it with C ported to it (branch from 26438c5),
+the same settings and nothing re-chosen, and the bounds below re-derived
+from that run.
+
+### Freeze point
+
+As N2's: one commit that holds C and its tests; shows C's records and
+outputs on the development data above equal to P3's (differences
+explained as N1's freeze record did); records C's SHA, the SHA-256 of
+B's and C's `paired_bench` and `cat-ft8-decode` (x86-64 and AArch64
+aligned builds) and of the Cortex-M33 images, the SHA-256 of every
+measurement script used, the development bounds (below, from C's own records
+under H and M), n re-measured for both populations on C's development
+`crowded` records, and the A76 development timing on `main` under C1's
+rules. It also records:
+- **The budget check** (amended 2026-11-22, see "Budget"). The joint
+  bound of N1's and N2's accepted counts and N3's development counts
+  (recomputed with the re-measured n) is at most 1 × 10⁻⁵, or the round
+  stops with no acceptance data made. The text that follows is the rule
+  as first written, kept for the record: N2's accepted false-decode bound (N2's F2 figure
+  on `snsa2e0001–3000`), called E_N2, replaces 6.748 × 10⁻⁶ wherever
+  this plan uses N2's figure. If E_N2 plus N3's development bound
+  (recomputed with the re-measured n) exceeds 1 × 10⁻⁵, the round stops
+  with no acceptance data made.
+- **Identity.** The Cortex-M33 images meet S1, and `small` and every
+  unhinted output equal B's on the development data.
+  This is a property of the code, not of data: if it fails, the code is
+  fixed before the freeze.
+- **The development values above are P3's.** C's records must equal
+  them; a difference is explained as N1's freeze record did, and a
+  bound changes only if C's own records differ from P3's.
+- **N2's acceptance data, now development data.** `snsa2`,
+  `snsa2e0001–3000` (both list lengths), corpus seed 102, `spread-a2`,
+  `spread-a2x`, `spreadlow-a2` and N2's two off-air sessions are run
+  once with C under H, M and causal hints and reported. Nothing in the
+  change may be re-chosen on them. If C makes a false decode there by
+  F1's rule or O1's rule (the maintainer's, below), or the joint bound
+  with those counts exceeds the budget, the round stops with no acceptance data made.
+- If C1 fails on `main`, the round stops with no acceptance data made.
+- Every acceptance name re-checked unused, on the x86-64 and the
+  Cortex-A76 test machines.
+
+**Off-air first.** The two new sessions (below) are recorded after C is
+complete and its development records match P3, and before the freeze
+commit: recorded by the maintainer, hashed, run through the reference
+decoder once at depth 2 and 3, and those hashes committed. N2's
+sessions are not N3's acceptance data.
+
+After the freeze, a second commit records the generated acceptance
+audio's hashes and the reference decoder's outputs on it. No output of
+C on acceptance data exists before both.
+
+Development bounds (P3's, fixed now; C's records must equal them):
+G_dev, the worst block's pooled crowded+wide+fading new decodes a slot
+(host three passes): H 0.3715, at or below −17 dB 0.1975; M 0.3565, at
+or below −17 dB 0.1915 (all `main`). F_dev, the worst block's
+`fading` new decodes a slot: H 0.4033, M 0.3850 (both `cap1`). S_dev
+on the development spread set, host: H 80/360, M 50/360. K_dev =
+S_dev × 360 ÷ (J − B), J − B = 316 − 272 = 44: H 1.818 (reported), M
+1.136. L_dev and Q_dev are 0 for every configuration and model.
+
+### Freeze record (2026-12-05)
+
+The maintainer approved the freeze on 2026-12-05. **C** is 20548e8, five commits on 26438c5:
+ca6bb18, e169b2f, ada2e0d, d193c6a and 20548e8. **B** is 26438c5 (N2 merged). The plan text
+is this commit's parent, 22b79ea, with the two amendments of 2026-11-22 and 2026-11-23. On
+C's tip and on each of its commits, rustfmt, clippy (all features, default, and thumbv8m with
+no default features) with warnings denied, the tests (release, `profile`, no `std`) and docs
+with warnings denied all pass. Rust 1.75 builds the library with B's two warnings.
+
+The acceptance runs use exactly these binaries. The x86-64 builds are aligned as in C1, made
+from `git archive` extractions at one path with N2's `Cargo.lock` (bca0b2bc…), rustc 1.93.0.
+The AArch64 builds are aligned too, made on the A76 with the same `Cargo.lock`, rustc 1.99.1;
+C's AArch64 binaries were built from a tree that differs from C's only in a comment of one
+test file. The Cortex-M33 images come from `check.sh` at one extraction path, every file
+touched so that nothing is reused from another build.
+
+| Binary | B | C |
+|---|---|---|
+| x86-64 `cat-ft8-decode` | 1df51fc30b1fa769c45a155e693e151fb5ede677782d1a7fbc4737f0e6d871d3 | d8da039a17d92d01f2d9c5b38ca4a256c2f6c3e5767aa64460437eae57fcbfab |
+| x86-64 `paired_bench` | 849aa38ef51632f3be6e381135ed46ba520516a005d487d0ba6fc9aa8e2b2b82 | d531aa7c5b4d53a9d8b6108345be1bc16bfec169faa47adb0fa0ba41d7bf3d68 |
+| AArch64 `cat-ft8-decode` | f507496c0eeec1411b009f32fb8d22d1cf019183778603ce529faa988a8e4fdf | b3ca2377d769ccff14d7cd6899623601fa86154a69fa699515caae6c0a57c395 |
+| AArch64 `paired_bench` | 68d60f3e6062ad50ab02eb7e5d41caa405aca2fb20699efcd25e0c287febac97 | d3739007bb8329a27fc7efe95bf819d1807becd6b8fa03142bf7ef5ea99d6b47 |
+| Cortex-M33 small image | 0df6bb89596ecde1809f8a24ddefd8b32e2238aebe5f00462dece9bcfb40c613 | 5531152fc2f115718452a8ec11aa1135c856d33a7cd4447fcac54697a0f86fd1 |
+| Cortex-M33 host image | b3296b8517e437e8c9d243902cfee5bfe127837c4ac61bbd41ad090194e3abd4 | 6f760bd92291bd09b9ee2e57fdcfedc09577941733e83a2e15c6c27cc02d4d53 |
+
+Every measurement script used is pinned by the SHA-256 of a manifest listing each one,
+11075a5e0da655955ef45d9fbb518e092ac3d8da47249d1fcb10893b4eeb2ca3. `ft8sim` and `jt9` are the
+same files as N1's and N2's.
+
+**The amendments' choices.** The rival check uses δ = 0 at the whole-message limit L = 44,
+chosen by the first amendment's rule. Every grid point was admissible, and δ = 0 kept the
+largest H gain. The second amendment chose no parameter. **The gain criteria keep P3's fixed
+development bounds**, by the maintainer's decision of 2026-11-24:
+
+| Bound | H | M |
+|---|---|---|
+| G_dev (pooled crowded+wide+fading) | 0.3715 | 0.3565 |
+| G_dev at or below −17 dB | 0.1975 | 0.1915 |
+| F_dev (`fading`) | 0.4033 | 0.3850 |
+| S_dev (spread set) | 80/360 | 50/360 |
+| K_dev | 1.818 (reported) | 1.136 |
+
+L_dev and Q_dev are 0. G1–G4 therefore stand as written in "Criteria".
+
+For information only (not used to judge), C's own records give, with the bench hints seeded
+by set, block and index as the second amendment fixes them:
+
+| Bound | H | M |
+|---|---|---|
+| G_dev | 0.3720 | 0.3525 |
+| G_dev at or below −17 dB | 0.2035 | 0.1925 |
+| F_dev | 0.4000 | 0.3800 |
+| S_dev | 80/360 | 50/360 |
+
+**C on the development data (x86-64).** Gained / lost / false against B, judged against the
+generator's messages:
+
+| Data | H host | H one pass | M host | M one pass |
+|---|---|---|---|---|
+| bench `main` | +3 510 / 0 / 0 | +2 800 / 0 / 0 | +2 153 / 0 / 0 | +1 412 / 0 / 0 |
+| bench `cap1` | +3 553 / 0 / 0 | +2 798 / 0 / 0 | +2 229 / 0 / 0 | +1 418 / 0 / 0 |
+| bench `cap2` | +3 524 / 0 / 0 | +2 806 / 0 / 0 | +2 203 / 0 / 0 | +1 424 / 0 / 0 |
+| bench `snsa2` | +3 554 / 0 / 0 | +2 811 / 0 / 0 | +2 207 / 0 / 0 | +1 425 / 0 / 0 |
+| 800 WAV slots | +43 | +22 | +42 | +13 |
+| development spread set | +80 | +80 | +50 | +50 |
+| corpus seed 1 Watterson / crowded / sweep / dt / freq | +51 / +41 / +66 / 0 / 0 | +51 / +3 / +66 / 0 / 0 | +28 / +39 / +30 / 0 / 0 | +28 / +1 / +30 / 0 / 0 |
+| seed 102 sweep / dt / freq / crowded | +66 / 0 / 0 / +35 | +66 / 0 / 0 / +5 | +25 / 0 / 0 / +34 | +25 / 0 / 0 / +1 |
+| `spread-a2` / `spread-a2x` / `spreadlow-a2` | +207 / +60 / 0 | +207 / +60 / 0 | +136 / +32 / 0 | +136 / +32 / 0 |
+
+Every cell is 0 lost and 0 false. T1 passes on all 11 sets of every block.
+
+**What the second amendment's two rules changed.**
+- Among the WAV sets, only the 800 WAV slots changed. They are 12.5 s partial slots, and late
+  signals there have erased symbols: H +46 → +43 and M +45 → +42.
+- Every other WAV set is byte for byte as before.
+- The causal off-air outputs are byte-identical too.
+
+**Identity.**
+- **Interface changes.** The interface, the decision-only rival check and no soft bits for
+  ranks 10–19 under M change no decision. C's records and outputs equal those of the code with
+  the two rules alone on every development set: the bench under H and M, three passes and one
+  pass (98 000 slots each), the stress set (four runs of 210 000 slots), every WAV set and the
+  off-air sessions.
+- **No hints.** With no hints, C's host and `small` records equal B's on `main` and `snsa2`,
+  and its outputs equal B's on every development WAV set.
+- **AArch64 (X1).** C's AArch64 records and outputs equal its x86-64 ones:
+  - bench `main` with no hints, H, M, H one pass and `small`, 24 500 slots each;
+  - the 800 WAV slots with no hints, H, M and `small`.
+
+**Stress set `ptn1`** (development; 210 000 slots, H):
+- **A-priori false decodes:** 0, with and without the rival check, in three passes and in
+  one.
+- **Bound:** at 95% that is 1.43 × 10⁻⁵ per slot.
+- **Other false decodes:** the set's 4 false decodes are plain decodes, the same 4 B's code
+  makes with no hints.
+- **Whole-message decodes:** all 3 079 are right.
+
+**Off-air, causal hints** (N2's two sessions and a quiet-band recording of 2026-11-18):
+- host three passes: 2 604 → 2 685 of 3 388 (+81, −0);
+- one pass: 2 073 → 2 093 (+20, −0);
+- ten new decodes fall outside the reference's depth-2 and depth-3 output, all a-priori pair
+  decodes. The maintainer's rule confirms all ten; the identical-message rule confirms nine.
+
+**Budget.** C's counter applies the erasure rule, so it counts only the candidates the stage
+runs on. n is measured on C's `crowded` records: 9.7706 for every kind at rank below 10, and
+17.5194 for the two-call kind at ranks 10–19.
+
+| Blocks | Population | Lists | M | F | Nearest |
+|---|---|---|---|---|---|
+| `snsa2e0001–3000` | every kind, rank below 10 | 64 or 256 entries | 46 541 620 | 0 | full 51, qso 49 |
+| `snsa2e0001–3000` | two-call kind, ranks 10–19 | 64 or 256 entries | 47 215 284 | 0 | 55 |
+| half B | every kind, rank below 10 | – | 23 266 943 | 0 | – |
+| both halves | two-call kind, ranks 10–19 | – | 47 210 211 | 0 | – |
+
+The joint 95% bound uses N1's and N2's stages (F 30, w 13.94 ÷ 68 999 996):
+- with the `snsa2e` counts: **8.46 × 10⁻⁶** at either list length, within 1 × 10⁻⁵;
+- with the `qv` counts: 8.54 × 10⁻⁶.
+
+The rival check is not in the counter, so the count bounds it.
+
+**Cost and memory.**
+
+A76 development timing on `main` (C1's rules; rounds B C then C B, every run valid):
+
+| Row | B | C | Change | Bound |
+|---|---|---|---|---|
+| host, crowded | 79.05 ms | 79.50 ms | +0.57% | +2.0% |
+| host, sparse | 28.755 ms | 29.079 ms | +1.13% | +3.0% |
+| host one pass, crowded | 16.6 ms | 16.6 ms | +0.00% | +1.0% |
+| small, crowded | 10.1 ms | 10.1 ms | +0.00% | +1.0% |
+| small, sparse | 12.509 ms | 12.546 ms | +0.30% | +1.0% |
+| marginal | B pass 3: 8.02 ms per new decode | 1.21 ms per new decode | – | ≤ B |
+
+C1 passes on `main`. Also measured, and reported only:
+- **256-entry lists:** +0.4% against 64-entry lists.
+- **Rival check per call on the A76:** at most 0.30 ms to refuse and 4.8 ms to accept; its
+  exact form is at most 6.7 ms.
+- **Every kind forced at limit 255:** 79.5 → 90.9 ms a slot.
+
+Cortex-M33 (S1; `check.sh --stack` passes):
+- **`small` image:** flash (102 610 B), static RAM (200 772 B) and every frame equal B's. Its
+  emulated instructions on the seven pinned slots also equal B's: 876 049 423, with the same
+  decodes and a 5 680 B stack.
+- **Host image:** 12 B smaller, static RAM and frames equal.
+- **No FMA**, and no `f64` helper.
+
+M1:
+- **No heap allocation.** The counting allocator's test passes, a whole-message decode
+  included.
+- **x86-64:** a hinted decode's deepest stack is that of a plain decode (0 B extra), with a
+  whole-message decode among the slots.
+- **Cortex-M33 host image with hints:** stack 13 252 B against 13 204 B (+48 B).
+
+**Acceptance names** re-checked unused on both test machines on 2026-11-25: `snsa3`, `snsa3e*`,
+seed 103, `spread-a3`, `spread-a3x`, `spreadlow-a3` and `ptn3`.
+
+**The two new off-air sessions** were recorded by the maintainer on 2026-11-21
+(`261121_173734_TS-570D`) and on 2026-11-23 (`261123_201932_TS-570D`), and are kept apart
+from the development recordings. No build of this decoder has read either one. Before C runs
+on them:
+- the manifest of every file's SHA-256 is committed;
+- the reference decoder is run once at depth 2 and 3, and the SHA-256 of its outputs is
+  committed.
+
+Both go in the commit that records the generated acceptance data, as "Freeze point" requires
+for the generated sets. They are not part of this record. O1 is judged on these two sessions
+as written.
+
+**Acceptance procedure.** Every step is as fixed in "Acceptance data", "Criteria" and
+"Budget":
+1. Generate `snsa3`, `snsa3e0001–3000`, seed 103 (`sweep`, `dt`, `freq`, `crowded`),
+   `spread-a3`, `spread-a3x`, `spreadlow-a3` and the stress block `ptn3`.
+2. Hash every one, run the reference decoder on the spread sets and the off-air sessions,
+   and commit those hashes and outputs before any output of C exists.
+3. Run C and B once with the binaries above. The configurations are `host`, `host,passes=1`
+   and `small`. The hint models are none, H and M (`small`: none only), and the off-air
+   sessions get the causal hints.
+4. Count F2 on `snsa3e0001–3000` with 64-entry and 256-entry lists.
+5. Judge every row of "Criteria" mechanically, with `ptn3` judged by F1. Nothing is
+   re-chosen after the data.
+
+### Acceptance data (reserved 2026-11-12)
+
+Fresh, generated after the freeze, never seen by this decoder before
+C's run; checked unused on 2026-11-12 in the repository (every branch)
+and on the x86-64 test machine. No spare is reserved; a voided set
+needs a new plan.
+
+- Bench gain block **`snsa3`**: the same sets and slot counts as
+  `snsa1`.
+- Empty blocks **`snsa3e0001`–`snsa3e3000`** (6.9 M slots), counted
+  twice with independent per-slot hints: 64-entry pair lists and
+  256-entry pair lists (each with a random own and other call, own
+  never CQ).
+- Corpus seed **103**: `sweep`, `dt`, `freq` and `crowded`, as seed 101
+  was.
+- **`spread-a3`**: the grid of `spread-a1` (fdop 0.5/1/2 Hz × −18/−16/
+  −14 dB × 100, 900), seed `spread-a3`; **`spread-a3x`**, fdop 0.2 and
+  3 Hz at −16 dB × 100 (reported); **`spreadlow-a3`**, fdop 1 and 2 Hz ×
+  −26 and −24 dB × 500 (2 000; for false decodes). Made, hashed and run
+  through the reference decoder exactly as N1's spread sets were, with
+  each slot's transmitted message kept.
+- **Two off-air sessions** of 20 minutes each, recorded by the
+  maintainer on different days with the same radio and audio chain
+  (at least 160 slots and 600 reference decodes together, at least one
+  of them a busy band with 15 or more reference decodes a slot on
+  average); if the two fall short, a third is recorded before the
+  freeze, never after C has run on any of them. Each kept apart from
+  the development recordings, hashed at once, the
+  reference decoder run once at depth 2 and 3 with its outputs hashed
+  and committed; no build of this decoder reads them before C's run.
+- The 800 WAV slots with the generator's transmitted messages.
+- The corpus's seed-2 sets are not used. N1's and N2's acceptance sets
+  are development data: run and reported (host and small, no hints, H
+  and M); `spread-a1` is also judged by N1's standing rule (R1).
+
+Configurations `host`, `host,passes=1`, `small`; hints none, H and M
+(`small`: none only); B (no hints possible) and C. Recorded as in N2,
+plus per slot the a-priori stage's runs per kind and per population,
+and per decode its kind (`ap`). The empty-slot counts are made in tree
+by the bench's counter, which counts each kind and population and N1's
+and N2's stages in the same run.
+
+### Acceptance data as generated (2026-12-22)
+
+The maintainer approved the acceptance run on 2026-12-22. The data below was generated that day, after
+the freeze and before any run of B or C on it. The sets are:
+- `spread-a3` (900 slots, seed `spread-a3`) and its reported points (fdop 0.2 and 3 Hz at −16 dB, 200 slots,
+  seed `spread-a3x`);
+- `spreadlow-a3` (2 000 slots, seed `spreadlow-a3`);
+- the corpus seed-103 sets (`sweep` 1 050, `dt` 210, `freq` 150, `crowded` 80).
+
+None is clipped, and every slot's transmitted message is kept. Every file was hashed, then the reference
+decoder was run once at depth 3 and once at depth 2 on the spread sets, with absolute paths. One manifest
+of every set's and every reference output's SHA-256 has SHA-256
+7e9e3845b8caf79870990b1592ffd05c440a570b8da9ea769f7085b275e48905. The reference outputs' SHA-256:
+
+| Output | Depth 3 | Depth 2 |
+|---|---|---|
+| `spread-a3` | d3751f328fbf18978704c32a929bf6302e546cad17c58849c77cf7194ffa11e9 | aa9e5bda2ac3e07fabe59f5874739fd940feace7c23b8fbeebcd27d37af3b85d |
+| `spread-a3x` | cbc339adc12a902d0c65a4fbeb819af18e6b1451704185ea3d67ea7fcffcd36b | 634a46e94d147aa51e847b3976a3b0320165a53ada88c2cf8a4c57f5b6f6c630 |
+| `spreadlow-a3` | 9cb6031fdecce4e75d0e5b7a3bf95b47be4ac61d26387f7c396b7ab70b9d6b76 | 8d5ee7d24d4a9bf0f744b67c274c11f556e82f57d2c901dbe87e7fc279cd6f7a |
+
+The files' write protection is not enforced by their file system, so these hashes are checked before and
+after every run. A mismatch voids the set.
+
+The reference decoded these of the sent messages (depth 3 / depth 2): `spread-a3` 792 / 765 of 900,
+`spread-a3x` 189 / 185 of 200, `spreadlow-a3` 0 / 0 of 2 000. By point on the main grid, 100 each, depth 3
+(J) / depth 2:
+
+| fdop | −18 dB | −16 dB | −14 dB |
+|---|---|---|---|
+| 0.5 Hz | 82 / 72 | 98 / 95 | 98 / 98 |
+| 1 Hz | 73 / 69 | 99 / 97 | 100 / 100 |
+| 2 Hz | 45 / 38 | 97 / 96 | 100 / 100 |
+
+At −16 dB the reported points give 0.2 Hz 98 / 97 and 3 Hz 91 / 88. Messages the reference printed that
+were not sent: `spread-a3` 4 / 1, `spread-a3x` 3 / 0, `spreadlow-a3` 8 / 0.
+
+J = 792 is scored as N1's and N2's was: one correct decode that the reference printed only with a trailing
+"?" marker (fdop 1 Hz, −18 dB) counts as a miss. Counting it would give 793. Fixed before C is run: G2 uses
+J = 792.
+
+**The bench blocks** `snsa3`, `snsa3e0001–3000` and `ptn3` are not files. The pinned bench makes them in
+the run from their names, as it made N1's and N2's blocks: each slot's seed comes from its set, block and
+index, and the noise from `libm`. Every record carries the slot's sample hash. B's and C's records of each
+slot must agree on it, and so must C's x86-64 and AArch64 records (X1).
+
+**Correction to the freeze record (2026-12-22).** The freeze record's sentence "`ft8sim` and `jt9` are the
+same files as N1's and N2's" is wrong:
+- N1 and N2 used WSJT-X 3.0.0-rc1 (Debian package 3.0.0~rc1+repack-2build1):
+  - `ft8sim` 5410d34febdd5f7d91f472f0138a18b369fba58e6ee7125e6ca5eddd04829997;
+  - `jt9` 2a70c26b7ecab80ed94f925b9cbb5c206b8687e300b642f9b125eb358dfd85e3.
+- The test machine's WSJT-X was upgraded to 3.0.2 (Debian package 3.0.2+dfsg-2) on 2026-11-19, before the
+  freeze.
+- The upstream 3.0.0-rc1 release package holds different files:
+  - `ft8sim` 2238ac1b70b5a6478919ae9926587aca5906839f8f3d661f545268c14e86fe59;
+  - `jt9` a872f9ccdbb676d27f82a092a85348aaf80f88bb71f0a0071417e1d63d50bdce.
+
+  So N1's and N2's files could not be used again.
+
+By the maintainer's decision of 2026-12-22, every set above was made, and its reference run, with the
+installed 3.0.2:
+- `ft8sim` 380b4753bf872473655ed596fb2141abb27353ab56e881c25ea8572ab6f854aa;
+- `jt9` cbec59cb9d02a7dd413d79bbbb287648767a2fb20d7094f2b69ed49b80685d07.
+
+The two new off-air sessions' `reference.jsonl` is 3.0.2 output too, made by the recorder. G2's bound comes
+from the development reference of 3.0.0-rc1 and is not changed.
+
+**The two new off-air sessions** were recorded by the maintainer on 2026-11-21 and 2026-11-23 (20 m, none
+clipped), and are kept apart from the development recordings. Each has a manifest of every file's SHA-256:
+the WAV slots, the 48 kHz originals, `slots.jsonl`, `session.json`, and `reference.jsonl`, the reference
+decoder's depth-2 and depth-3 output. Both verify against their manifests:
+
+| Session | Slots | Reference, depth 2 / depth 3 | Manifest SHA-256 | `reference.jsonl` SHA-256 |
+|---|---|---|---|---|
+| 2026-11-21 | 79 | 1 080 / 1 135 | 53fab95d72dd81e263b3e8126d621c149fef506df37bdcc4d790ad192fba039d | 7ac47ee93317fc481b575358161583f12b46b23c8883bddd418cb6cb65b99710 |
+| 2026-11-23 | 78 | 1 531 / 1 595 | 6c693af33e9fe58dd6fafc5cb72e73bb654b88038f9c4406430eb39f6c8c72e5 | 7e2a2f75904941ec4b1a4cede85d5100d62720c6eeb13549970620277db8b1dc |
+
+Together they hold 2 730 depth-3 reference decodes, and the 2026-11-23 session is a busy band at 20.4 a
+slot. They have 157 slots, against the "at least 160" of "Acceptance data". The maintainer waived the
+shortfall on 2026-12-22, before any run of C on the sessions.
+
+The 2026-11-21 session's own note says it was recorded for N5, a later round. The freeze assigns it to N3's
+acceptance, and no build of N5 has read it. No build of this decoder has read either session.
+
+**Readings fixed before C runs.** Each of these is fixed by the plan's text or by N2's acceptance:
+- **Off-air hints.** Each slot's list is built as "Hint models for acceptance" fixes it: distinct, most
+  recent first, at most 256 entries. The development script listed the slots oldest first with no limit.
+  Its lists are run and reported alongside, not judged.
+- **Reference lines.** In O1, "the reference" is read as N2's acceptance read it, in both of N2's readings:
+  - every line of `reference.jsonl`;
+  - without the lines the reference flags as a-priori decodes.
+
+  Both must pass. A reference line's trailing "?" marker is removed before matching.
+- **n_c and n_p.** Each is measured on C's `snsa3` `crowded` records with no hints, and under H and M; the
+  largest judges.
+- **G3.** "New decodes a slot" is read both as the gained decodes a slot (the development method) and as
+  the net (gained − lost); both must pass.
+- **X2.** "Every pass-1 entry of B is in C with the same payload" is read as written. An entry whose
+  payload is present with other fields that differ passes, and is reported.
+- **L3.** Applied to every configuration and hint model.
+- **R1.** K's difference is read as N2's acceptance read it: as a share of J, and from N1's base. The
+  smaller difference judges.
+
+### Criteria (C against B; applied mechanically)
+
+| ID | Criterion | Pass if |
+|---|---|---|
+| F1 | No new false decodes on signal data | 0 in every set, pass, configuration and hint model; judged against the generator's transmitted messages where the set has them (every synthetic set, `spreadlow-a3`, the 800 WAV slots), against the reference's depth-2 and depth-3 output otherwise, and off-air by O1's rule |
+| F2 | Empty slots | host, on `snsa3e0001–3000`, separately with 64-entry and 256-entry lists: the joint bound ("Budget") over N1's and N2's stages and N3's two populations, all counted in C's run there, ≤ 1 × 10⁻⁵ (N1's and N2's stages as N2's F2 counted them, n_c on `snsa3` `crowded`); F_p the accepted a-priori codewords of population p (all kinds), M_p its candidates counted there, n_p its candidates per slot of C on `snsa3` `crowded`, measured again (the same under every hint model: an a-priori decode runs only after failure and is not subtracted on its own evidence); counts per kind reported, and the former form E_N2 + Σ U95(F_p) × n_p / M_p alongside, not judged |
+| O1 | Off-air | causal hints, each of host and host one pass, pooled over the new sessions, against the reference's depth-3 list: lost − gained ≤ 0; gained − lost ≥ ⌈0.012 × J⌉ (J the reference's count); no decode outside the reference's depth-2 and depth-3 output for its slot unless confirmed by the maintainer's rule below (an unconfirmed one fails F1 and O1); the identical-message rule reported alongside, not judged |
+| R1 | Standing spread set | N1's rule on the `spread-a1` main grid, host and small, no hints and M: lost − gained ≤ 2·√(lost + gained), and K not lower than B's by more than 0.03 |
+| G1 | Spread gain | `spread-a3` main grid, host: H gained − lost ≥ ⌈0.5 × 80/360 × 900⌉ = 100; M gained − lost ≥ ⌈0.5 × 50/360 × 900⌉ = 63; at each fdop gained ≥ lost under each |
+| G2 | Against the reference | M: K on the `spread-a3` main grid ≥ 0.568 (0.5 × K_dev,M = 0.5 × 1.136); H reported |
+| G3 | Bench gain | `snsa3` pooled crowded+wide+fading new decodes a slot (host three passes), under H ≥ 0.1858 (0.5 × 0.3715) and under M ≥ 0.1783 (0.5 × 0.3565); at or below −17 dB, H ≥ 0.0988 (0.5 × 0.1975) and M ≥ 0.0958 (0.5 × 0.1915) |
+| G4 | Fading | `snsa3` `fading` new decodes a slot (host three passes), under H ≥ 0.2017 (0.5 × 0.4033) and under M ≥ 0.1925 (0.5 × 0.3850) |
+| S1 | Small and Cortex-M | `small` outputs byte-identical to B's on every set; Cortex-M33 `small` image: flash, static RAM and every frame equal to B's, emulated instructions per slot on the pinned inputs equal to B's; host image: flash ≤ B's + 128 B, no frame above B's + 64 B, static RAM ≤ B's; no FMA, no `f64` helper; `check.sh --stack` passes |
+| L1 | Losses | per configuration and hint model (none, H, M), lost on crowded+wide+fading ≤ 3; `masked`, `edges` ≤ 2 each |
+| L2 | Clean sets | as N1, with no hints and M: `sweep` and corpus sweep 50% points not worse by more than 0.05 dB; corpus crowded, dt, freq lost ≤ 2 each |
+| L3 | Per bin | as N1, under H and M: each 2 dB bin over crowded+wide+fading+masked, and each fdop of `spread-a3`: b − c ≤ 3·√(b + c) |
+| L4 | Level sets | under H and M: quiet2+quiet4 lost ≤ 3 and lost − gained ≤ 2; `loud`, `raw`: F1 and no panic, the rest reported |
+| T1 | Bench tool | as N1, under H: `paired_bench compare B C --partial --gain` PASS on every bench set except `loud` and `raw`, its paired CRC-failure test reported, not judged |
+| W1 | 800 WAV slots | no slot loses a decode B has (each configuration and hint model, plain); every gained decode among the generator's transmitted messages (F1) |
+| C1 | A76 CPU | as N1 (`slotcost`, aligned builds, rounds B C then C B, the mean of both; rows as N1's freeze record defined them), C under H: host three passes ≤ +2.0% crowded and ≤ +3.0% sparse; host one pass ≤ +1.0% crowded; small ≤ +1.0% crowded and sparse; (C − B ms per slot) ÷ (new decodes per slot) on the pooled gain slots ≤ B's pass-3 ms per new decode (B being N2's merged tip: N2's pass 3) |
+| M1 | Memory | `peak_bytes` equal to B's in every profile line; maximum resident size ≤ B's + 64 KB (N1's definition); no heap allocation in a hinted decode (the counting allocator's test); the deepest stack of a hinted host decode ≤ the unhinted decode's + 2 048 B, checked by a stack test on x86-64 that the implementation adds, and on the Cortex-M33 host image emulated with hints on the pinned slots (development: 13 268 B against 13 204 B, +64 B) |
+| X1 | Determinism | as N1, for each hint model: C's A76 records equal C's x86-64 records (timings removed); the pinned decode hashes pass on every CI target |
+| X2 | Identity | with no hints, C's outputs and records byte-identical to B's on every set and configuration; with hints, every pass-1 entry of B is in C with the same payload (its other fields may come from a later confirming decode, as N2's X2) |
+
+PASS if every row passes; otherwise FAIL. Nothing is reinterpreted and
+no bound is re-tuned after the data. Void runs and retries as in N1.
+
+O1's gain bound is half the one-sided 95% Poisson lower bound of the
+development recording's net gain, 2.613 of 109 (0.024 of the
+reference's count): one 19-slot recording is a small sample, and band
+conditions differ between sessions. F2 replaces the per-kind shares of
+the budget that "After N1" proposed: on half B a kind with no event
+already bounds at 1.2 × 10⁻⁶, so five shares would not fit in what N2
+leaves. The kinds are counted and reported one by one; each population
+is judged on all its kinds together.
+
+**Decodes outside the reference, off-air (the maintainer's rule,
+2026-11-18, adopted for N3 on 2026-11-22: "callsign decoded, message
+within known set").** A new decode of C outside the reference's depth-2
+and depth-3 output for its slot is confirmed only if both hold:
+- (a) every callsign it contains is a standard call and appears in the
+  reference's depth-2 or depth-3 output somewhere in the same session
+  (as a word of any decoded message). A hashed call never confirms.
+- (b) the message is a standard QSO message of one of these forms:
+  `CQ` (with or without a CQ modifier: three digits or one to four
+  letters) with a call and a grid; call call grid; call call report;
+  call call R+report; call call `RRR`, `RR73` or `73`. A report lies
+  within −50 to +50 dB; a grid is four characters (two letters A–R, two
+  digits). Free text, telemetry, nonstandard calls (a /R or /P suffix
+  included), `R` with a grid, and every other form never confirm.
+
+Otherwise it fails O1 and F1 counts it as a false decode. A confirmed
+one is listed and counted as neither gained nor lost; B's own outside
+decodes are listed and not judged. The rule confirms only what the
+reference's output supports: it cannot catch a false decode that
+carries calls the reference heard in a valid form, which an a-priori
+decode does by construction where the calls come from the hints, so
+the empty-slot count (F2) and F1's synthetic sets bound that case.
+
+The rule this plan first fixed is reported as a second column, not
+judged: the reference decoded the identical message (same text) in the
+same session, in a slot of the same 15 s parity at most 4 such slots (2
+minutes) before or after, at an audio frequency within 10 Hz. It was
+written after the development recording's one such decode (a repeated
+CQ). It confirms only repeated messages, and a station's next message
+in a QSO is not the same text as its last; N2's acceptance failed on
+four outside decodes that the maintainer accepted as real.
+
+### Budget (the maintainer's rule from N3 on, 2026-11-18)
+
+The programme's false-decode budget is 1 × 10⁻⁵ per slot in total.
+Every stage is counted on the same empty blocks, and the total is
+judged by one exact 95% upper bound on the weighted sum of the stages'
+counts, which must be at most 1 × 10⁻⁵. With stage p's count F_p and
+weight w_p = n_p / M_p (n_p its runs per busy slot, M_p its runs counted
+on the empty blocks), Y = Σ w_p F_p, V = Σ w_p² F_p and w_M the largest
+weight, the bound is the 95% quantile of the gamma distribution of
+shape (Y + w_M)² ÷ (V + w_M²) and scale (V + w_M²) ÷ (Y + w_M) (Fay and
+Feuer's bound for weighted sums of Poisson counts). Separate 95% bounds
+added charge each zero-event stage its full three-event penalty and are
+much more conservative than 95%; under that sum N3 would not fit
+(8.221 × 10⁻⁶ + 2.22 × 10⁻⁶ = 1.044 × 10⁻⁵).
+
+With the figures to date: N1's and N2's stages F = 30, w = 13.94 ÷
+68 999 996 (N2's acceptance); N3's population at rank below 10 F = 0,
+w = 13.7956 ÷ 34.5 M; N3's two-call population at ranks 10–19 F = 0,
+w = 23.62 ÷ 69.0 M (N3's development counts). Y = 6.06 × 10⁻⁶ and the
+joint bound is **8.51 × 10⁻⁶** (N1 and N2 alone: 8.22 × 10⁻⁶). The rule
+was chosen after seeing these figures, and is disclosed as such.
+
+**On PASS:** the maintainer sees the decode change (per set, per SNR
+bin, per spread point, per kind, under each hint model, off-air,
+against the reference, with CPU and memory) before anything merges.
+Then a fast-forward merge; the docs (`DecodeHints`, `ApConfig::HOST`,
+`Decode::apriori`, the decode command's `--hints` and its file); an
+ADR 0024 amendment (dated): a-priori decoding moves from "later" in the
+provenance table to done, the kinds and their limits and how each was
+chosen, the purity and sync-score tests, the 174-bit distance, a-priori
+decodes not subtracted until confirmed, the false-decode budget per
+population with the measured rates and E_N2, the hint models with M's
+gains stated as the claim, and the acceptance numbers. **On FAIL:**
+nothing merges; the branch is kept; the failed rows are recorded as
+measured; the next step is the maintainer's. **Incomplete:** as N1.
+
+### Acceptance result (2026-12-23)
+
+Run once, with the binaries and scripts the freeze record pins, on the
+data in "Acceptance data as generated" and the two off-air sessions,
+and judged mechanically. As written, the result is **FAIL on three
+rows (F1, O1, M1)**; every other row passed.
+
+| Row | Result | Figures |
+|---|---|---|
+| F1 | FAIL as written | one off-air decode outside reading S of the reference, unconfirmed (below); 0 new false decodes on every synthetic set, `spreadlow-a3`, the 800 WAV slots and the partner set (a-priori decodes there: H full 3 256, qso 17 141, M pair 8 526, all among the transmitted messages) |
+| O1 | FAIL as written | host, pooled: reading A J 2 730, B 2 003 → C 2 080 (+77, −0), 12 outside, all confirmed; reading S J 2 670, B 2 003 → C 2 077 (+74, −0), 15 outside, 1 unconfirmed. One pass: +20, −0 under both readings against ⌈0.012 × J⌉ = 33; 4 outside, all confirmed |
+| M1 | FAIL as written | x86-64 maximum resident size: host +44 KB, H +44 KB, but host one pass +88 KB and small +88 KB against +64 KB; `peak_bytes` equal on every line; A76 +0 KB everywhere; no heap in a hinted decode; hinted stack +96 B (x86-64 test), +48 B (Cortex-M33 host image, 13 252 B against 13 204 B) |
+| F2 | PASS | 64-entry and 256-entry lists alike: N1's and N2's stages F 31, M 68 999 996, n_c 13.705; rank below 10 F 0, M 46 531 006, n_p 9.670; qso ranks 10–19 F 0, M 47 212 379, n_p 17.492; joint 8.557 × 10⁻⁶ (separate sum 1.004 × 10⁻⁵, not judged); every kind 0 |
+| R1 | PASS | host and small +0, −0; M +125, −0, K +0.1547 (share of J) / +0.3360 (from N1's base) |
+| G1 | PASS | H +200, −0 (≥ 100); M +140, −0 (≥ 63); gained ≥ lost at every fdop |
+| G2 | PASS | M: K = 1.0938 (J 792, B 664, C 804; ≥ 0.568); H 1.5625 |
+| G3 | PASS | H 0.4250 a slot (≤ −17 dB 0.2325); M 0.4025 (0.2180) |
+| G4 | PASS | H 0.5017; M 0.4800 |
+| S1 | PASS | `small` identical; Cortex-M33 `small` flash, RAM, frames and instructions per slot (876 049 423) equal; host image flash −12 B; no FMA or `f64` helper; `check.sh --stack` passes |
+| L1–L4, T1, W1 | PASS | no losses anywhere; sweep 50% shift 0.000 dB with no hints, −0.706 dB under M; WAVs H +43, M +42, one pass +22 / +13, 0 lost; T1 20 rows |
+| C1 | PASS | host crowded +0.82%, sparse +1.33%; one pass +0.00%; small +0.00% / +0.30%; 1.529 ms per new decode against B's 8.150 |
+| X1, X2 | PASS | A76 records and WAV outputs equal x86-64's for every model; no hints identical to B; with hints every one of B's pass-1 entries (74 427 bench, 151 588 partner set) in C with the same payload |
+
+Off-air, per session (causal hints, host three passes, reading A):
+2026-11-21 J 1 135, B 861 → C 895 (+34, −0), 6 outside, all confirmed;
+2026-11-23 J 1 595, B 1 142 → C 1 185 (+43, −0), 6 outside, all
+confirmed. One pass: +13, −0 and +7, −0, 2 outside each, confirmed.
+Reading S: +33 and +41; the one unconfirmed decode is in the first
+session.
+
+**Causes of the failed rows.** The data was complete for every row
+(every run finished, none void in the judged set).
+
+- F1 and O1 host, reading S: the decode is `CQ KO6HEB CM87`, slot
+  175615 of the 2026-11-21 session, 1 315.6 Hz. The reference decoded
+  the same message in that slot at 1 315 Hz, but only as an a-priori
+  line (`a1`); it is the only line with that call in the session.
+  Reading S removes such lines, so C's decode falls outside it and its
+  call appears nowhere else, which rule (a) needs. Under reading A it
+  is inside the reference. The check works as fixed; the failure comes
+  from reading S, which drops the reference's own a-priori decodes.
+- O1 one pass: a real shortfall against the bound as written. The
+  decoder gains +20, −0 (0.73% of J); the development recordings'
+  one-pass rate predicted about 16 here. The bound ⌈0.012 × J⌉ was
+  derived from the development recording's three-pass gain and applied
+  to one pass unchanged.
+- M1 one pass and `small`, x86-64: a real measured difference from code
+  size. C's x86-64 decode binary is 49 688 B larger (835 624 →
+  885 312 B), and its extra resident text pages add 44 KB; `peak_bytes`
+  is equal on every line, so no buffer or heap changed. B's host three-
+  pass runs already use 44 KB more than its one-pass runs, so the same
+  growth stays within +64 KB there. On the A76 the difference is 0.
+
+**Disclosed changes during the run.** The off-air hint lists keep only
+calls the pinned C binary's own hints parser accepts: the first host
+causal run on the second session stopped on 8 slots with "not a plain
+standard call" from free-text words, and was void. Every causal run was
+then repeated; the runs that had finished reproduced byte for byte. The
+variant with the development recording's list-making script is void on
+that session and reported only. The partner set exists only in C, so
+its base is C with no hints. Two analysis scripts gained a count after
+the pin (n_p for F2, the M33 frame list for S1), and S1's frame
+comparison now removes the v0 mangling's impl disambiguator, which
+differs between B and C for the same 40-byte frame. No bound, binary or
+data changed.
+
+FAIL as written: nothing merges; the branch is kept; the next step is
+the maintainer's.
+
+The maintainer accepted N3 on this result on 2026-12-23, waiving the
+three failed rows:
+- F1 and O1, reading S: `CQ KO6HEB CM87` is a message the reference
+  decoded in the same slot at the same frequency, as an a-priori line.
+- O1, one pass: +20, −0 against 33; the bound came from three-pass
+  data, and no decode was lost.
+- M1, x86-64 one pass and `small`: +88 KB against +64 KB, from the
+  larger binary's code pages; `peak_bytes` equal, A76 +0 KB.
+
+### Interactions
+
+Each later round re-derives its development bounds on the merged head,
+as in N1, and runs its sets with no hints and under M. Any round that
+changes the soft bits, the candidate ranks or OSD-1 counts the
+a-priori populations again before it is used (the limits are tied to
+their count). N4's sync on fewer Costas blocks and its normalised scores
+change the scores the floor of 3 700 tests, so N4 counts the cq and
+own kinds again. A later change to the hint list's source (the caller's
+storage of recent decodes) needs no new count while the list stays at
+most 256 entries of plain calls.
+
+### After N3
+
+N4 as in "After N1".
 
 ## Later (not in this round)
 
