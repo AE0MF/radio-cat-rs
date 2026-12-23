@@ -261,6 +261,19 @@ pub struct ServerConfig {
     /// so a server killed by the default signal disposition runs no
     /// restore at all and leaves CW power at the clamp.
     pub stop: StopHandle,
+    /// The address every listener binds. `None` binds all interfaces
+    /// (`0.0.0.0`), as before; an embedder that fronts the radio with its
+    /// own network service passes a loopback address so the raw, rigctl
+    /// and console listeners are reachable only from the same machine.
+    pub bind: Option<std::net::IpAddr>,
+}
+
+impl ServerConfig {
+    /// The address the listeners bind: [`ServerConfig::bind`], or all
+    /// interfaces when it is `None`.
+    pub fn listen_addr(&self) -> std::net::IpAddr {
+        self.bind.unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
+    }
 }
 
 /// The handle a raw TCP/UDP CAT listener uses: refused, frame by frame,
@@ -412,40 +425,41 @@ where
     let cw_shared = native_shared.clone();
 
     let mut tasks = Vec::new();
+    let bind = config.listen_addr();
 
     if let Some(port) = config.raw_tcp_port {
-        let listener = TcpListener::bind(("0.0.0.0", port))?;
-        info!("Raw CAT TCP listener bound on 0.0.0.0:{port}");
+        let listener = TcpListener::bind((bind, port))?;
+        info!("Raw CAT TCP listener bound on {bind}:{port}");
         // Silent while a console holds the CW arm (ADR 0023).
         let handle = raw_cat_handle(&handle, native_shared.as_ref());
         let registry = Rc::new(RefCell::new(ClientRegistry::new()));
         tasks.push(monoio::spawn(async move {
             let result = cat_server::tcp::serve(listener, handle, registry).await;
             if let Err(e) = &result {
-                error!("Raw CAT TCP listener on 0.0.0.0:{port} failed: {e}");
+                error!("Raw CAT TCP listener on {bind}:{port} failed: {e}");
             }
             result
         }));
     }
 
     if let Some(port) = config.raw_udp_port {
-        let socket = UdpSocket::bind(("0.0.0.0", port))?;
-        info!("Raw CAT UDP listener bound on 0.0.0.0:{port}");
+        let socket = UdpSocket::bind((bind, port))?;
+        info!("Raw CAT UDP listener bound on {bind}:{port}");
         // Silent while a console holds the CW arm (ADR 0023).
         let handle = raw_cat_handle(&handle, native_shared.as_ref());
         let registry = Rc::new(RefCell::new(ClientRegistry::new()));
         tasks.push(monoio::spawn(async move {
             let result = cat_server::udp::serve(socket, handle, registry).await;
             if let Err(e) = &result {
-                error!("Raw CAT UDP listener on 0.0.0.0:{port} failed: {e}");
+                error!("Raw CAT UDP listener on {bind}:{port} failed: {e}");
             }
             result
         }));
     }
 
     if let Some(port) = config.rigctl_port {
-        let listener = TcpListener::bind(("0.0.0.0", port))?;
-        info!("Rigctld-compatible TCP listener bound on 0.0.0.0:{port} (for WSJT-X)");
+        let listener = TcpListener::bind((bind, port))?;
+        info!("Rigctld-compatible TCP listener bound on {bind}:{port} (for WSJT-X)");
         let handle = handle.clone();
         let make_radio = make_radio.clone();
         // Wrapped so a client is answered from the state the pump already
@@ -469,7 +483,7 @@ where
                 None => rigctl::serve(listener, handle, make_radio).await,
             };
             if let Err(e) = &result {
-                error!("Rigctld-compatible TCP listener on 0.0.0.0:{port} failed: {e}");
+                error!("Rigctld-compatible TCP listener on {bind}:{port} failed: {e}");
             }
             result
         }));
@@ -482,11 +496,11 @@ where
     // it.
     if let Some(shared) = native_shared.clone() {
         let port = config.native_port.expect("shared implies a port");
-        let listener = std::net::TcpListener::bind(("0.0.0.0", port))?;
-        info!("Console protocol listener bound on 0.0.0.0:{port}");
+        let listener = std::net::TcpListener::bind((bind, port))?;
+        info!("Console protocol listener bound on {bind}:{port}");
         std::thread::spawn(move || {
             if let Err(e) = cat_native::serve(listener, shared) {
-                error!("Console protocol listener on 0.0.0.0:{port} failed: {e}");
+                error!("Console protocol listener on {bind}:{port} failed: {e}");
             }
         });
     }
@@ -640,25 +654,26 @@ where
 
     let (done_tx, done_rx) = mpsc::channel::<io::Result<()>>();
     let mut listener_count = 0;
+    let bind = config.listen_addr();
 
     if let Some(shared) = native_shared.clone() {
         let port = config.native_port.expect("shared implies a port");
-        let listener = TcpListener::bind(("0.0.0.0", port))?;
-        info!("Console protocol listener bound on 0.0.0.0:{port}");
+        let listener = TcpListener::bind((bind, port))?;
+        info!("Console protocol listener bound on {bind}:{port}");
         let done_tx = done_tx.clone();
         listener_count += 1;
         thread::spawn(move || {
             let result = cat_native::serve(listener, shared);
             if let Err(e) = &result {
-                error!("Console protocol listener on 0.0.0.0:{port} failed: {e}");
+                error!("Console protocol listener on {bind}:{port} failed: {e}");
             }
             let _ = done_tx.send(result);
         });
     }
 
     if let Some(port) = config.raw_tcp_port {
-        let listener = TcpListener::bind(("0.0.0.0", port))?;
-        info!("Raw CAT TCP listener bound on 0.0.0.0:{port}");
+        let listener = TcpListener::bind((bind, port))?;
+        info!("Raw CAT TCP listener bound on {bind}:{port}");
         // Silent while a console holds the CW arm (ADR 0023).
         let handle = raw_cat_handle(&handle, native_shared.as_ref());
         let registry = Arc::new(Mutex::new(ClientRegistry::new()));
@@ -667,15 +682,15 @@ where
         thread::spawn(move || {
             let result = cat_server::tcp_windows::serve(listener, handle, registry);
             if let Err(e) = &result {
-                error!("Raw CAT TCP listener on 0.0.0.0:{port} failed: {e}");
+                error!("Raw CAT TCP listener on {bind}:{port} failed: {e}");
             }
             let _ = done_tx.send(result);
         });
     }
 
     if let Some(port) = config.raw_udp_port {
-        let socket = UdpSocket::bind(("0.0.0.0", port))?;
-        info!("Raw CAT UDP listener bound on 0.0.0.0:{port}");
+        let socket = UdpSocket::bind((bind, port))?;
+        info!("Raw CAT UDP listener bound on {bind}:{port}");
         // Silent while a console holds the CW arm (ADR 0023).
         let handle = raw_cat_handle(&handle, native_shared.as_ref());
         let registry = Arc::new(Mutex::new(ClientRegistry::new()));
@@ -684,15 +699,15 @@ where
         thread::spawn(move || {
             let result = cat_server::udp_windows::serve(socket, handle, registry);
             if let Err(e) = &result {
-                error!("Raw CAT UDP listener on 0.0.0.0:{port} failed: {e}");
+                error!("Raw CAT UDP listener on {bind}:{port} failed: {e}");
             }
             let _ = done_tx.send(result);
         });
     }
 
     if let Some(port) = config.rigctl_port {
-        let listener = TcpListener::bind(("0.0.0.0", port))?;
-        info!("Rigctld-compatible TCP listener bound on 0.0.0.0:{port} (for WSJT-X)");
+        let listener = TcpListener::bind((bind, port))?;
+        info!("Rigctld-compatible TCP listener bound on {bind}:{port} (for WSJT-X)");
         let handle = handle.clone();
         let make_radio = make_radio.clone();
         let done_tx = done_tx.clone();
@@ -711,7 +726,7 @@ where
                 None => rigctl_windows::serve(listener, handle, make_radio),
             };
             if let Err(e) = &result {
-                error!("Rigctld-compatible TCP listener on 0.0.0.0:{port} failed: {e}");
+                error!("Rigctld-compatible TCP listener on {bind}:{port} failed: {e}");
             }
             let _ = done_tx.send(result);
         });
@@ -886,5 +901,18 @@ mod tests {
         assert_eq!(err.to_string(), "simulated post-bind listener failure");
         assert_eq!(index, 0);
         assert!(remaining.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod bind_tests {
+    use super::ServerConfig;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    #[test]
+    fn listeners_bind_all_interfaces_unless_told_otherwise() {
+        assert_eq!(ServerConfig::default().listen_addr(), IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        let local = ServerConfig { bind: Some(IpAddr::V4(Ipv4Addr::LOCALHOST)), ..Default::default() };
+        assert_eq!(local.listen_addr(), IpAddr::V4(Ipv4Addr::LOCALHOST));
     }
 }
