@@ -22,6 +22,8 @@
 //! ([`OsdConfig`], [`DecodeConfig::retry`]), and where the decode has the
 //! slot's audio, order 2 in the second attempt's OSD ([`Order2Config`])
 //! and a third attempt by multi-symbol detection ([`MultiSymbolConfig`]).
+//! On the hosts, a candidate every attempt fails may be decoded a priori
+//! from the caller's hints ([`apriori`]; amendment of 2026-12-23).
 //!
 //! [`subtract`] removes one decoded signal from a slot's audio, for
 //! decoding the residual again, and [`Decoder::decode_passes`] runs the

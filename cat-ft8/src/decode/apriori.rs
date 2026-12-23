@@ -17,7 +17,9 @@
 //! the candidate is given up. The idea is that of Franke, Somerville and
 //! Taylor, "The FT4 and FT8 Communication Protocols", QEX, July/August
 //! 2020, section 6, "Symbol Detection and Decoding"; the kinds' tests and
-//! limits here are this crate's own, measured on its development data.
+//! limits here are this crate's own, chosen on development data and
+//! accepted on fresh data (ADR 0024, amendment of 2026-12-23, which gives
+//! the measured gains and false-decode rates).
 //!
 //! A standard message (`i3` 1) is `c28 r1 c28 r1 R1 g15 i3`. A hypothesis
 //! fixes some of its 77 bits: CQ in the first call field, the caller's
@@ -213,7 +215,7 @@ const FULL_RIVAL_HOST: f32 = 0.0;
 
 /// A-priori decoding's settings, given with the hints to the hinted entry
 /// points. [`ApConfig::HOST`] is the setting the host presets were
-/// measured with.
+/// measured and accepted with (ADR 0024, amendment of 2026-12-23).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ApConfig {
     /// Each kind's rule, by [`Kind`] number − 1.

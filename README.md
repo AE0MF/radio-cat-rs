@@ -108,8 +108,10 @@ applications via git dependency:
   for weak and fading, frequency-spread signals; on hosts up to three
   passes, each decoded signal subtracted before the next, and
   ordered-statistics decoding of order 1 on those candidates, with a
-  wider second tier for plain standard messages) with a `cat-ft8-decode`
-  command that prints JSON lines. The core is `no_std`, allocation-free,
+  wider second tier for plain standard messages; and a-priori decoding of
+  the candidates every attempt fails, from the caller's hints: its own
+  call, its QSO partner's and the call pairs it decoded recently) with a
+  `cat-ft8-decode` command that prints JSON lines. The core is `no_std`, allocation-free,
   dependency-free and `f32`-only, so it runs on microcontrollers as well
   as hosts. Output is bit-identical on every platform with IEEE-754
   binary32 round-to-nearest arithmetic (not x87-only targets; the decoder
