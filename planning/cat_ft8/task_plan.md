@@ -4909,6 +4909,15 @@ data changed.
 FAIL as written: nothing merges; the branch is kept; the next step is
 the maintainer's.
 
+The maintainer accepted N3 on this result on 2026-12-23, waiving the
+three failed rows:
+- F1 and O1, reading S: `CQ KO6HEB CM87` is a message the reference
+  decoded in the same slot at the same frequency, as an a-priori line.
+- O1, one pass: +20, −0 against 33; the bound came from three-pass
+  data, and no decode was lost.
+- M1, x86-64 one pass and `small`: +88 KB against +64 KB, from the
+  larger binary's code pages; `peak_bytes` equal, A76 +0 KB.
+
 ### Interactions
 
 Each later round re-derives its development bounds on the merged head,
