@@ -101,7 +101,7 @@
 //!
 //! # Decode command output (format version 0)
 //!
-//! `cat-ft8-decode FILE.wav [--config host|small[,passes=N][,osd=C:T[:T2]|off][,osd2=L:T2|off][,retry=N][,msd=S:T2|off][,lone=X|off]] [--raw] [--profile]`
+//! `cat-ft8-decode FILE.wav [--config host|small[,passes=N][,osd=C:T[:T2]|off][,osd2=L:T2|off][,retry=N][,msd=S:T2|off][,lone=X|off][,ap=host]] [--hints FILE] [--raw] [--profile]`
 //! reads a 12 kHz mono 16-bit PCM WAV file. Its first 15 s are the slot: a
 //! shorter file is decoded as a partial slot, and samples after 15 s are
 //! ignored (and not read). Other sample rates and channel counts are
@@ -141,6 +141,11 @@
 //! single pass-1 decode to subtract runs only if its SNR is at least X dB;
 //! `host` has −17) and `,lone=off` always runs it; the output format is
 //! the same.
+//! `--hints FILE` (with `host` only) adds a-priori decoding
+//! (`decode::apriori`) with the hints in FILE, one per line: `kinds BITS`
+//! (`decode::apriori::DecodeHints::kinds`), `own CALL`, `other CALL` and
+//! `pair A B` (A may be `CQ`); `,ap=host` (the default with `--hints`, and
+//! valid only with it) selects `decode::apriori::ApConfig::HOST`.
 //!
 //! Output is one JSON object per line, one per distinct decode whose
 //! payload unpacked, in the order found: pass by pass, and in candidate

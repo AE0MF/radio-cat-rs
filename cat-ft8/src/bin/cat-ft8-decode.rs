@@ -77,7 +77,7 @@ use cat_ft8::{wav, SAMPLE_RATE, SLOT_SAMPLES};
 /// its error (one spelling).
 macro_rules! config_options {
     () => {
-        "[,passes=N][,osd=C:T[:T2]|off][,osd2=L:T2|off][,retry=N][,msd=S:T2|off][,lone=X|off]"
+        "[,passes=N][,osd=C:T[:T2]|off][,osd2=L:T2|off][,retry=N][,msd=S:T2|off][,lone=X|off][,ap=host]"
     };
 }
 

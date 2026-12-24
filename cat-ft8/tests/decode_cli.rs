@@ -565,7 +565,7 @@ fn unusable_files_and_arguments_are_errors() {
     fail(
         decode_cmd(&rate, &["--config", "fast"]),
         2,
-        "--config needs host or small[,passes=N][,osd=C:T[:T2]|off][,osd2=L:T2|off][,retry=N][,msd=S:T2|off][,lone=X|off], not",
+        "--config needs host or small[,passes=N][,osd=C:T[:T2]|off][,osd2=L:T2|off][,retry=N][,msd=S:T2|off][,lone=X|off][,ap=host], not",
     );
     fail(
         decode_cmd(&rate, &["--config", "host,passes=4"]),
@@ -629,5 +629,12 @@ fn help_goes_to_stdout_and_succeeds() {
             "{text}"
         );
         assert!(out.stderr.is_empty());
+        // The crate docs give the same usage line.
+        let usage = text.lines().next().unwrap();
+        let documented = format!("`{}`", usage.strip_prefix("usage: ").unwrap());
+        assert!(
+            include_str!("../src/lib.rs").contains(&documented),
+            "{documented}"
+        );
     }
 }

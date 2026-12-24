@@ -721,13 +721,22 @@ impl Decode {
         self.score_flags >> FLAG_BITS
     }
 
-    /// Whether this is an OSD-1 decode of the second tier: beyond
+    /// Whether this is a tier-2 decode, one subtracted before the next pass
+    /// only once a later decode confirms it ([`DecodeList::push`]): either
+    /// an OSD-1 decode of the second tier (beyond
     /// [`OsdConfig::max_distance`], within
-    /// [`OsdConfig::tier2_max_distance`], on the second attempt's soft bits
-    /// ([`DecodeConfig::retry`]). Such a decode is subtracted before the
-    /// next pass only once a later one confirms it ([`DecodeList::push`]).
+    /// [`OsdConfig::tier2_max_distance`], on the second attempt's soft bits,
+    /// [`DecodeConfig::retry`]), or an a-priori decode ([`Decode::apriori`]
+    /// is `Some`; see [`super::apriori`]). [`Decode::osd_tier2`] tells the
+    /// first alone.
     pub fn tier2(&self) -> bool {
         self.score_flags & TIER2 != 0
+    }
+
+    /// Whether this is an OSD-1 decode of the second tier: [`Decode::tier2`]
+    /// and not an a-priori decode.
+    pub fn osd_tier2(&self) -> bool {
+        self.tier2() && self.apriori().is_none()
     }
 
     /// The a-priori kind of this decode ([`super::apriori`]; `None` for a

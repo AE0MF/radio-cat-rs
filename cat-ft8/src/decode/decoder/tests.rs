@@ -2958,3 +2958,21 @@ fn nothing_is_tried_on_a_candidate_with_an_erased_symbol() {
         assert_eq!(run(&e, &mut work), None, "symbol {sym}");
     }
 }
+
+#[test]
+fn tier2_covers_a_priori_decodes_and_osd_tier2_does_not() {
+    let with = |flags: i32| Decode {
+        score_flags: Decode::score_and(1_000, flags),
+        ..Decode::EMPTY
+    };
+    let plain = with(0);
+    assert!(!plain.tier2() && !plain.osd_tier2() && plain.apriori().is_none());
+    let osd = with(TIER2);
+    assert!(osd.tier2() && osd.osd_tier2() && osd.apriori().is_none());
+    for k in crate::decode::apriori::Kind::ALL {
+        let ap = with(TIER2 | (i32::from(k.number()) << AP_SHIFT));
+        assert!(ap.tier2() && !ap.osd_tier2());
+        assert_eq!(ap.apriori(), Some(k));
+        assert_eq!(ap.score(), 1_000);
+    }
+}
