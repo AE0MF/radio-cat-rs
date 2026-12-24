@@ -2669,7 +2669,7 @@ A76 commands and the R definition, the scripts' steps — except:
    refuses unless its `CODE` is a full 40-character sha naming a commit
    of the repository, checks the inputs manifest
    (`8bb169c2f1b076e10bac3919f9a1f1c130007d3d035024622b82eefc4115d892`:
-   the 800 WAVs copied into the cache from the scratch corpus (combined
+   the 800 local test WAVs (combined
    hash `3cb4521f…`), the 800 reference outputs, the matcher and its
    tests, the reference runner, the classifier v2 and its tests,
    the counting script, the M33 manifest, the A76 timing, build-and-copy
@@ -3322,9 +3322,9 @@ reference decodes): a busy 40 m evening (25 or more reference decodes a
 slot), 20 m by day, a high-band opening over polar or long paths, and a
 quiet band with weak signals; the same radio and audio chain, and a
 second radio if available. The claim is at least 92% of the reference's
-depth-3 list, every extra decode listed. Each recording goes into a new
-directory outside the off-air folder the corpus tools walk, its WAV
-hashes made read-only at once, the reference decoder run once at depth
+depth-3 list, every extra decode listed. Each recording is kept apart from
+the development recordings and held back until after tuning, its WAV
+hashes recorded at once, the reference decoder run once at depth
 2 and 3 with its outputs hashed and committed; no build of this decoder
 reads it before its round's run.
 

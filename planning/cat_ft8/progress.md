@@ -1489,8 +1489,8 @@ cite one, the text records what it held and what it measured.
   PASS; off/on PASS with `--gain` (exploratory). 56 earlier comparisons,
   re-paired by text, unchanged; 280 self-comparisons PASS.
 - Second round draft: the maintainer's decision recorded (one retry; the OSD
-  code deleted if it fails), new hashed scripts and inputs (corpus copied
-  into the cache), the A76 baseline now 0x0 (any bit voids a run).
+  code deleted if it fails), new hashed scripts and inputs (local test
+  data), the A76 baseline now 0x0 (any bit voids a run).
 - Gate 2 closure fixes (scripts out of tree, hashed in the plan): the
   A76 0x0 pre-check, a voided run = no result (one repeat after a reboot
   by the maintainer; a second void = no verdict), `CODE` in the hashed
