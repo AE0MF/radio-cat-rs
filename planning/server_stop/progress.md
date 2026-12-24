@@ -5,4 +5,5 @@
   Windows; Linux listener futures owned by `run_with_native`.
 - `cargo test -p cat-native -p cat-rigctl` passes; clippy clean; rustfmt
   applied to the changed lines only (the base was already clean).
-- Windows build not checked yet (no Windows machine in this run).
+- Windows: `cargo check --target x86_64-pc-windows-gnu` passes for both
+  crates; not run on Windows.
