@@ -915,6 +915,12 @@ impl NativeSession {
         self.state = Some(state);
     }
 
+    /// Withdraw the published state: the host has no current reading.
+    /// State and meter reads answer `NotReady` until the next publish.
+    pub fn clear_state(&mut self) {
+        self.state = None;
+    }
+
     /// The last published state, if any.
     pub fn published_state(&self) -> Option<&RadioState> {
         self.state.as_ref()
@@ -1031,7 +1037,7 @@ impl NativeSession {
                         Some(state) => ServerMessage::State(Box::new(state.clone())),
                         None => ServerMessage::Error {
                             code: ErrorCode::NotReady,
-                            message: "the server has not heard from the radio yet".to_string(),
+                            message: "the server has no current reading from the radio".to_string(),
                         },
                     },
                     Command::ReadMeter { kind } => {

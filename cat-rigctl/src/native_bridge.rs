@@ -1003,6 +1003,16 @@ impl RadioHost for NativeShared {
         );
     }
 
+    /// Only a reading recent enough to stand for now: the pump keeps the
+    /// last good state through failed polls, so without the bound a radio
+    /// that stopped answering would be described to consoles forever as
+    /// it last was -- receiving, typically.
+    fn current_state_as(&self, id: ConsoleId) -> Option<RadioState> {
+        let mut state = self.recent_state(CONSOLE_MAX_AGE)?;
+        state.cw = self.cw_state_for(id);
+        Some(state)
+    }
+
     fn state(&self) -> RadioState {
         self.cached_state().unwrap_or_else(|| RadioState {
             // Nothing has been read yet. Reported honestly rather than
@@ -1169,6 +1179,12 @@ const IDLE_MULTIPLIER: u32 = 10;
 /// 9600-baud link; every five seconds it is nothing, and an AF gain that
 /// is five seconds stale has never misled anybody.
 const LEVELS_INTERVAL: Duration = Duration::from_secs(5);
+
+/// The oldest reading a console is given as the radio's state now. The
+/// same bound as a rigctl client's cached reads; past it a console's
+/// state read answers `NotReady`. Well above the slowest poll (the idle
+/// rate, used while transmitting) so a working link never crosses it.
+const CONSOLE_MAX_AGE: Duration = Duration::from_secs(12);
 
 /// What the pump carries from one cycle to the next.
 #[derive(Default)]
@@ -1613,6 +1629,27 @@ mod tests {
         // The next real poll restores it to a measurement.
         shared.publish_now(Some(state_at(14_074_000)));
         assert!(shared.measured_state(Duration::from_secs(1)).is_some());
+    }
+
+    #[test]
+    fn consoles_get_only_a_current_reading() {
+        // Before any read, and once the last good read is older than the
+        // bound, a console's state read is answered NotReady (the host
+        // says it has no current reading) -- never the placeholder, and
+        // never the old state standing for now.
+        let shared = NativeShared::new(&RADIO);
+        let id = ConsoleId::from_raw(1 << 40);
+        assert!(shared.current_state_as(id).is_none(), "nothing read yet");
+
+        shared.publish_now(Some(state_at(14_070_000)));
+        assert_eq!(shared.current_state_as(id).unwrap().vfo_a_hz, 14_070_000);
+
+        let old = Instant::now() - CONSOLE_MAX_AGE - Duration::from_secs(1);
+        shared.publish_state(Some(state_at(14_070_000)), old, shared.generation());
+        assert!(
+            shared.current_state_as(id).is_none(),
+            "too old to stand for now"
+        );
     }
 
     #[test]

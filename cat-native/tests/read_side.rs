@@ -108,6 +108,8 @@ struct Dummy {
     /// Set when `apply` is told to refuse, so a test can exercise the
     /// path where the radio knows something capabilities do not.
     refuse: AtomicBool,
+    /// Cleared to stand for a host with no current reading of the radio.
+    current: AtomicBool,
 }
 
 impl Dummy {
@@ -119,6 +121,7 @@ impl Dummy {
             smeter: Mutex::new(Some(17)),
             spectrum: Mutex::new(None),
             refuse: AtomicBool::new(false),
+            current: AtomicBool::new(true),
         })
     }
 }
@@ -153,6 +156,12 @@ impl RadioHost for Dummy {
             levels: None,
             cw: None,
         }
+    }
+
+    fn current_state_as(&self, id: cat_native::ConsoleId) -> Option<RadioState> {
+        self.current
+            .load(Ordering::Relaxed)
+            .then(|| self.state_as(id))
     }
 
     fn apply(&self, command: &Command) -> Result<(), String> {
@@ -307,6 +316,40 @@ fn a_command_the_capability_set_refuses_never_reaches_the_radio() {
         .unwrap();
     assert!(matches!(reply, ServerMessage::Error { .. }));
     assert_eq!(host.vfo_a_hz.load(Ordering::Relaxed), 14_074_000);
+}
+
+#[test]
+fn a_host_with_no_current_reading_answers_not_ready_rather_than_an_old_state() {
+    // A radio that stopped answering leaves its last state in the host.
+    // Served as now, that would tell a client "receiving" with nobody
+    // having looked; the host says it has no current reading instead.
+    let host = Dummy::new();
+    let port = serve(Arc::clone(&host));
+    let mut conn = Connection::connect(("127.0.0.1", port), Streams::none()).expect("connect");
+    assert!(conn.read_state().is_ok());
+
+    host.current.store(false, Ordering::Relaxed);
+    let not_ready = |r: Result<RadioState, cat_native::ClientError>| match r {
+        Err(cat_native::ClientError::Unexpected(ServerMessage::Error { code, .. })) => {
+            assert_eq!(code, ErrorCode::NotReady)
+        }
+        other => panic!("expected NotReady, got {other:?}"),
+    };
+    not_ready(conn.read_state());
+    // Nor its meters.
+    match conn.command(Command::ReadMeter { kind: MeterKind::S }) {
+        Ok(ServerMessage::Error { code, .. }) => assert_eq!(code, ErrorCode::NotReady),
+        Err(cat_native::ClientError::Unexpected(ServerMessage::Error { code, .. })) => {
+            assert_eq!(code, ErrorCode::NotReady)
+        }
+        other => panic!("expected NotReady, got {other:?}"),
+    }
+
+    host.current.store(true, Ordering::Relaxed);
+    assert_eq!(
+        conn.read_state().expect("current again").vfo_a_hz,
+        14_074_000
+    );
 }
 
 #[test]

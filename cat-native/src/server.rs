@@ -144,6 +144,19 @@ pub trait RadioHost: Send + Sync + 'static {
         self.state()
     }
 
+    /// [`RadioHost::state_as`], or `None` when the host has no current
+    /// reading of the radio: nothing read yet, or the last good read is
+    /// too old to stand for now. A console then gets `NotReady` for a
+    /// state read rather than a placeholder or an old answer -- a client
+    /// that holds back while the radio transmits must not be told "not
+    /// transmitting" by a reading nobody took.
+    ///
+    /// Defaults to `Some(state_as)`, so a host that always has a current
+    /// state is unaffected.
+    fn current_state_as(&self, id: ConsoleId) -> Option<RadioState> {
+        Some(self.state_as(id))
+    }
+
     /// What the radio is doing right now.
     fn state(&self) -> RadioState;
 
@@ -377,7 +390,10 @@ fn serve_one<H: RadioHost>(
                         // State is refreshed before every message, so a
                         // read is answered from now rather than from
                         // whenever the last client happened to ask.
-                        session.publish_state(host.state_as(id));
+                        match host.current_state_as(id) {
+                            Some(state) => session.publish_state(state),
+                            None => session.clear_state(),
+                        }
                         // Republished per message for the same reason as
                         // state: an answer assembled from whenever the
                         // last client happened to ask would describe a
