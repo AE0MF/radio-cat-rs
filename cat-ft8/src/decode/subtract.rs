@@ -442,8 +442,10 @@ impl Usable {
     /// `start + j` is usable.
     fn range(self, start: i64, j0: usize, n: usize) -> (usize, usize) {
         let (a, b) = (j0 as i64, (j0 + n) as i64);
-        let lo = (self.lo - start).clamp(a, b);
-        let hi = (self.hi - start).clamp(lo, b);
+        // Saturating: `start` may be anywhere in `i64` (an extreme finite
+        // time offset saturates there, `Placement::slot`).
+        let lo = self.lo.saturating_sub(start).clamp(a, b);
+        let hi = self.hi.saturating_sub(start).clamp(lo, b);
         (lo as usize, hi as usize)
     }
 }

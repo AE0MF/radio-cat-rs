@@ -2064,3 +2064,32 @@ fn drift_beyond_a_wrap_of_the_groups_phase_is_followed() {
         }
     }
 }
+
+#[test]
+fn an_extreme_finite_start_does_not_overflow() {
+    // `Placement::slot` saturates the start at the ends of `i64`; the
+    // usable range's arithmetic must saturate too (debug builds check).
+    let u = Usable { lo: 0, hi: 180_000 };
+    for start in [i64::MIN, i64::MIN + 1, -1, 0, i64::MAX - 1, i64::MAX] {
+        let (lo, hi) = u.range(start, 0, WAVEFORM_SAMPLES);
+        assert!(lo <= hi && hi <= WAVEFORM_SAMPLES, "{start}: {lo} {hi}");
+    }
+    assert_eq!(u.range(i64::MIN, 0, 240), (240, 240));
+    assert_eq!(u.range(i64::MAX, 0, 240), (0, 0));
+    let u = Usable {
+        lo: i64::MIN,
+        hi: i64::MAX,
+    };
+    assert_eq!(u.range(i64::MAX, 10, 240), (10, 10));
+    assert_eq!(u.range(i64::MIN, 10, 240), (10, 250));
+    // And end to end: nothing changes for a decode far outside the slot.
+    let clean = slot_with(1_000.0, 0.4, 0.1);
+    for dt in [1e30f32, -1e30, f32::MAX, f32::MIN] {
+        let mut audio = clean.clone();
+        let mut d = decode_near(1_000.0, 0.4);
+        d.dt = dt;
+        let r = sub(&mut audio, &d, 0, &SubtractConfig::DEFAULT).unwrap();
+        assert_eq!(r.samples, 0, "{dt}");
+        assert!(audio == clean, "{dt}");
+    }
+}
