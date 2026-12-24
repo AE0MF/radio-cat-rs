@@ -272,7 +272,8 @@ impl ServerConfig {
     /// The address the listeners bind: [`ServerConfig::bind`], or all
     /// interfaces when it is `None`.
     pub fn listen_addr(&self) -> std::net::IpAddr {
-        self.bind.unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
+        self.bind
+            .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
     }
 }
 
@@ -911,8 +912,14 @@ mod bind_tests {
 
     #[test]
     fn listeners_bind_all_interfaces_unless_told_otherwise() {
-        assert_eq!(ServerConfig::default().listen_addr(), IpAddr::V4(Ipv4Addr::UNSPECIFIED));
-        let local = ServerConfig { bind: Some(IpAddr::V4(Ipv4Addr::LOCALHOST)), ..Default::default() };
+        assert_eq!(
+            ServerConfig::default().listen_addr(),
+            IpAddr::V4(Ipv4Addr::UNSPECIFIED)
+        );
+        let local = ServerConfig {
+            bind: Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            ..Default::default()
+        };
         assert_eq!(local.listen_addr(), IpAddr::V4(Ipv4Addr::LOCALHOST));
     }
 }
