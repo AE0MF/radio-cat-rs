@@ -44,17 +44,11 @@
 //!    signal's tone changes may have reached the symbols' middle halves)
 //!    is the step repeated at the moved start, at most three times in all.
 //! 2. **Fine frequency.** Each group's aligned phase is its frequency
-//!    error times one symbol, known within ±3.125 Hz. With
-//!    [`SubtractConfig::drift`] on, a search over drifts up to ±2.5 Hz/s
-//!    finds the line that best aligns the groups' phases; each group's
-//!    error is unwrapped to the nearest of that line's value there (so a
-//!    drift that takes the outer groups past ±3.125 Hz, above about
-//!    0.6 Hz/s, still fits), and a line through the unwrapped errors
-//!    (weighted by their squared magnitudes, which do not depend on the
-//!    phase) gives the error at the middle of the transmission and a
-//!    linear drift. If that line aligns the groups' phases worse than no
-//!    drift does, or with drift off, the phase of the groups' sum gives
-//!    one error and no drift.
+//!    error times one symbol. With [`SubtractConfig::drift`] on, a line
+//!    through the groups' errors (weighted by their squared magnitudes,
+//!    which do not depend on the phase) gives the
+//!    error at the middle of the transmission and a linear drift;
+//!    otherwise the phase of the groups' sum gives one error.
 //! 3. **Amplitude.** Per segment of [`SubtractConfig::segment`] samples,
 //!    least squares of the audio on the frequency-corrected reference's
 //!    cosine and sine: a complex amplitude per segment (no bias from the
@@ -95,8 +89,8 @@
 use super::decoder::Decode;
 use super::frontend::{within_limit, INPUT_LIMIT};
 use super::math::{
-    abs, atan2_turns, cos_sin_turns_times, cos_sin_turns_weight_signed_as, log2_power,
-    phase_of_ratio, LANES, SCALAR_FORMS, VECTOR,
+    atan2_turns, cos_sin_turns_times, cos_sin_turns_weight_signed_as, log2_power, phase_of_ratio,
+    LANES, SCALAR_FORMS, VECTOR,
 };
 use crate::waveform::{cos_turns, sin_turns, Placement, Synth, RAMP_SAMPLES, TRANSITION};
 use crate::{
@@ -915,32 +909,12 @@ fn align(d: &StepSums) -> Option<(i32, f32)> {
     Some((e, frac))
 }
 
-/// The step of [`frequency`]'s drift search, Hz/s: the outer groups'
-/// phases (5.2 s from the middle) are then within 0.042 turn of the best
-/// line's for some step.
-const DRIFT_STEP: f32 = 0.1;
-/// Steps of the drift search either side of 0: drifts up to ±2.5 Hz/s.
-const DRIFT_STEPS: i32 = 25;
-
 /// Frequency offset at the middle (Hz) and drift (Hz/s) from the step
 /// sums of correlations taken at a start `e` samples (fractional) before
 /// the signal's: each group's aligned phase over one symbol is its
-/// frequency error, known only within ±3.125 Hz (half a turn). Without
-/// `drift`, the phase of the groups' sum gives one error. With `drift`:
-///
-/// 1. the drift from −2.5 to 2.5 Hz/s, in steps of 0.1, whose line turns
-///    the groups' phases into the largest sum, weighted towards an error
-///    at the middle near the decode's frequency, which tells a drift from
-///    its alias 3 Hz/s away (the smallest drift on a tie); and the error
-///    at the middle from that sum's phase;
-/// 2. each group's error unwrapped (whole turns added) to the nearest of
-///    that line's value at the group, so that a drift beyond ±3.125 Hz at
-///    the outer groups (above about 0.6 Hz/s) does not wrap;
-/// 3. a line through the unwrapped errors (weighted by the groups'
-///    squared magnitudes);
-/// 4. the line kept only if it turns the groups' phases into a sum at
-///    least as large as the drift-off estimate's; otherwise the drift-off
-///    estimate.
+/// frequency error; with `drift`, a line through the groups' errors
+/// (weighted by their squared magnitudes), otherwise the phase of their
+/// sum.
 fn frequency(d: &StepSums, e: f32, drift: bool) -> (f32, f32) {
     let hz = |z: (f32, f32)| atan2_turns(z.1, z.0) * HZ_PER_SYMBOL_TURN;
     let rot = rotations(|m| phase_of_turns(m as f32 * e / T as f32));
@@ -948,8 +922,8 @@ fn frequency(d: &StepSums, e: f32, drift: bool) -> (f32, f32) {
     for (zg, g) in z.iter_mut().zip(d) {
         *zg = aligned(g, &rot);
     }
-    let sum = z.iter().fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
     if !drift {
+        let sum = z.iter().fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
         return (hz(sum), 0.0);
     }
     // Group g's pairs lie between symbol centres, at (k + 1)·T for k in
@@ -961,58 +935,12 @@ fn frequency(d: &StepSums, e: f32, drift: bool) -> (f32, f32) {
             * (1.0 / SAMPLE_RATE as f32)
             - MIDDLE * (1.0 / SAMPLE_RATE as f32)
     };
-    // The groups' sum with each turned back by a line of `slope` Hz/s
-    // through `offset` Hz at the middle.
-    let turned = |offset: f32, slope: f32| {
-        let (mut re, mut im) = (0.0f32, 0.0f32);
-        for (g, &zg) in z.iter().enumerate() {
-            let p = phase_of_turns(-(offset + slope * at(g)) * (1.0 / HZ_PER_SYMBOL_TURN));
-            let r = rotate(zg, (cos_turns(p), sin_turns(p)));
-            re += r.0;
-            im += r.1;
-        }
-        (re, im)
-    };
-    let power = |z: (f32, f32)| z.0 * z.0 + z.1 * z.1;
-    // 1. The drift search: 0, then ±1, ±2, … steps. Groups 2.08 s apart
-    // cannot tell a drift s with error f at the middle from s ∓ 3 Hz/s
-    // with f ± 3.125 Hz (half a turn): the score, the sum's power times
-    // 1 + cos·|cos| of its phase, prefers the line whose error at the
-    // middle is nearest the decode's frequency (twice the power at 0,
-    // the power at a quarter turn, nothing at half a turn).
-    let score = |t: (f32, f32)| power(t) + t.0 * abs(t.0);
-    let mut best = (0.0f32, score(sum), sum);
-    for k in 1..=DRIFT_STEPS {
-        for slope in [k as f32 * DRIFT_STEP, -(k as f32) * DRIFT_STEP] {
-            let t = turned(0.0, slope);
-            let p = score(t);
-            if p > best.1 {
-                best = (slope, p, t);
-            }
-        }
-    }
-    let (coarse, _, coarse_sum) = best;
-    let centre = hz(coarse_sum);
-    // 2. Each group's error, unwrapped to the line's value there.
-    let mut u = [0.0f32; GROUPS];
-    for (g, (ug, &zg)) in u.iter_mut().zip(&z).enumerate() {
-        let h = hz(zg);
-        let x = (centre + coarse * at(g) - h) * (1.0 / HZ_PER_SYMBOL_TURN);
-        // Rounded half away from zero (|x| is a few turns at most).
-        let turns = if x >= 0.0 {
-            (x + 0.5) as i32
-        } else {
-            (x - 0.5) as i32
-        };
-        *ug = h + turns as f32 * HZ_PER_SYMBOL_TURN;
-    }
-    // 3. The weighted line.
     let (mut w, mut wt, mut wf) = (0.0f32, 0.0f32, 0.0f32);
-    for (g, (zg, &ug)) in z.iter().zip(&u).enumerate() {
-        let wg = power(*zg);
+    for (g, zg) in z.iter().enumerate() {
+        let wg = zg.0 * zg.0 + zg.1 * zg.1;
         w += wg;
         wt += wg * at(g);
-        wf += wg * ug;
+        wf += wg * hz(*zg);
     }
     let weighed = w > 0.0; // false for NaN as well
     if !weighed {
@@ -1020,20 +948,14 @@ fn frequency(d: &StepSums, e: f32, drift: bool) -> (f32, f32) {
     }
     let (tm, fm) = (wt / w, wf / w);
     let (mut stt, mut stf) = (0.0f32, 0.0f32);
-    for (g, (zg, &ug)) in z.iter().zip(&u).enumerate() {
-        let wg = power(*zg);
+    for (g, zg) in z.iter().enumerate() {
+        let wg = zg.0 * zg.0 + zg.1 * zg.1;
         let dt = at(g) - tm;
         stt += wg * dt * dt;
-        stf += wg * dt * (ug - fm);
+        stf += wg * dt * (hz(*zg) - fm);
     }
     let slope = if stt > 0.0 { stf / stt } else { 0.0 };
-    let offset = fm - slope * tm;
-    // 4. A poor fit falls back to no drift (false for NaN as well).
-    if power(turned(offset, slope)) >= power(sum) {
-        (offset, slope)
-    } else {
-        (hz(sum), 0.0)
-    }
+    (fm - slope * tm, slope)
 }
 
 /// The amplitude fit's least-squares sums of one segment.
