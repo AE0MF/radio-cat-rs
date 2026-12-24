@@ -2733,7 +2733,7 @@ fn whole_only_with(llr: &[f32; N], ap: &ApConfig, config: &DecodeConfig) -> Opti
         pairs: &[],
     };
     let mut work = Box::new(Work::new());
-    apriori_decode(llr, 0, 0, &hints, ap, config, &mut work, NOT_SEEN)
+    apriori_decode(llr, 0, 0, &hints, ap, config, &mut work, NOT_SEEN, &mut 0)
 }
 
 /// The two false whole-message decodes of the development data: a
@@ -2953,6 +2953,7 @@ fn nothing_is_tried_on_a_candidate_with_an_erased_symbol() {
             &DecodeConfig::HOST,
             work,
             NOT_SEEN,
+            &mut 0,
         )
         .map(|f| f.payload)
     };

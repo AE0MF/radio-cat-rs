@@ -1143,7 +1143,9 @@ impl CandidateScratch {
     /// ran, whatever its result (for cost measurement): every attempt's
     /// where later ones ([`DecodeConfig::retry`],
     /// [`DecodeConfig::multi_symbol`]) ran, so up to three times
-    /// [`DecodeConfig::max_rounds`] (the earlier attempts' at most 255).
+    /// [`DecodeConfig::max_rounds`], and with hints every a-priori
+    /// hypothesis's ([`super::apriori`]). All but the last run's are held
+    /// in one byte, so they count at most 255.
     pub fn last_rounds(&self) -> u16 {
         u16::from(self.earlier().rounds) + u16::from(self.work.bp_rounds())
     }
@@ -1151,7 +1153,10 @@ impl CandidateScratch {
     /// How many of the last candidate's attempts before its last (with
     /// [`DecodeConfig::retry`], the first) had belief propagation converge
     /// on a codeword whose CRC failed: CRC failures its result does not
-    /// show (that is the last attempt's). The decoder's own passes count
+    /// show (that is the last attempt's). Where a-priori decoding turned
+    /// the candidate into a decode, its last attempt's CRC failure is no
+    /// longer the result and is counted here too; a-priori hypotheses are
+    /// not attempts, and their CRC failures are not counted. The decoder's own passes count
     /// them in [`DecodeReport::crc_failed`]; a caller that runs candidates
     /// and pushes their results itself adds them with
     /// [`DecodeList::count_earlier_crc_failures`].
@@ -1199,8 +1204,10 @@ pub struct DecodeReport {
     /// ([`DecodeConfig::retry`], [`DecodeConfig::multi_symbol`]) ran after
     /// such earlier ones counts once more for each than its result shows
     /// (the CRC trials, which is what bounds false decodes). An attempt
-    /// whose OSD-1 then decodes is not counted. Of these,
-    /// [`DecodeReport::last_attempt_crc_failed`] are candidates' results.
+    /// whose OSD-1 then decodes is not counted; one that a-priori decoding
+    /// then decodes is (a-priori hypotheses themselves are not attempts).
+    /// Of these, [`DecodeReport::last_attempt_crc_failed`] are candidates'
+    /// results.
     pub crc_failed: usize,
     /// Candidates whose result is a CRC failure (their last attempt's):
     /// with `decoded`, `duplicates`, `all_zero_rejected` and
@@ -1568,6 +1575,10 @@ impl<'a> Decoder<'a> {
         let mut ap_kind = 0u8;
         let decoded = match (decoded, hints.get()) {
             (Err(failure), Some((h, ap))) if index < ap.rank_limit(h) => {
+                // Belief propagation's rounds of the last attempt, which the
+                // hypotheses' storage replaces, and of the hypotheses.
+                let last_rounds = work.bp_rounds();
+                let mut rounds_run = 0u32;
                 let mut found = None;
                 for amplitude in [true, false] {
                     match (self.config.ap_soft(), amplitude) {
@@ -1584,15 +1595,34 @@ impl<'a> Decoder<'a> {
                             );
                         }
                     }
-                    found =
-                        apriori_decode(llr, index, c.score, h, ap, &self.config, work, NOT_SEEN);
+                    found = apriori_decode(
+                        llr,
+                        index,
+                        c.score,
+                        h,
+                        ap,
+                        &self.config,
+                        work,
+                        NOT_SEEN,
+                        &mut rounds_run,
+                    );
                     if found.is_some() {
                         break;
                     }
                 }
                 done(Stage::Apriori);
+                // The counts: every round run is in `last_rounds` once the
+                // candidate is over (the earlier entry, saturating at 255,
+                // plus the storage's last), and the last attempt's CRC
+                // failure, which an a-priori decode replaces as the result,
+                // is an earlier one's.
+                let run = u32::from(earlier.rounds) + u32::from(last_rounds) + rounds_run;
+                earlier.rounds = run.saturating_sub(u32::from(work.bp_rounds())).min(255) as u8;
                 match found {
                     Some(f) => {
+                        if matches!(failure, BpFailure::Crc) {
+                            earlier.crc_failures = earlier.crc_failures.saturating_add(1);
+                        }
                         ap_kind = f.kind.number();
                         let rounds = match self.config.ap_trace() {
                             Trace::Agreement => (f.agree.max(0.0) * 100.0 + 0.5) as u8,
@@ -2169,7 +2199,8 @@ const FULL_MARGIN: u32 = 4;
 
 /// One hypothesis's best admissible codeword: belief propagation on the
 /// soft bits with the fixed bits set to ±`level` (in `buf`), and OSD-1 if
-/// that gives no plain standard message that keeps them.
+/// that gives no plain standard message that keeps them. Adds belief
+/// propagation's rounds to `rounds_run`.
 #[allow(clippy::too_many_arguments)]
 fn hypothesis_best(
     llr: &[f32; N],
@@ -2180,10 +2211,13 @@ fn hypothesis_best(
     rounds: u8,
     work: &mut Work,
     buf: &mut [f32; N],
+    rounds_run: &mut u32,
 ) -> Option<Found> {
     let known = h.disagreements(llr);
     h.apply(llr, level, buf);
-    if let Ok(d) = decode_soft(buf, config.rule, rounds, work.bp()) {
+    let decoded = decode_soft(buf, config.rule, rounds, work.bp());
+    *rounds_run += u32::from(work.bp_rounds());
+    if let Ok(d) = decoded {
         if h.keeps(d.payload.bits()) && hypothesis::plain_message(&d.payload) {
             return Some(Found {
                 kind: h.kind,
@@ -2222,7 +2256,9 @@ measurement_pub! {
 /// kind runs (the empty-slot count); the result is then the decoder's as
 /// without it, except that the rival check is not run (the count is of
 /// the codewords before it). Generic over `seen` so that, unused, it is
-/// not compiled at all. Public with the `profile` feature only.
+/// not compiled at all. Adds belief propagation's rounds, over every
+/// hypothesis it runs on, to `rounds_run`. Public with the `profile`
+/// feature only.
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn apriori_decode<S: FnMut(&Found) + ?Sized>(
@@ -2234,6 +2270,7 @@ fn apriori_decode<S: FnMut(&Found) + ?Sized>(
     config: &DecodeConfig,
     work: &mut Work,
     mut seen: Option<&mut S>,
+    rounds_run: &mut u32,
 ) -> Option<Found> {
     if hypothesis::has_erased_symbol(llr) || hypothesis::tone_purity(llr) > ap.max_purity {
         return None;
@@ -2321,7 +2358,7 @@ fn apriori_decode<S: FnMut(&Found) + ?Sized>(
         }
         let mut buf = [0.0f32; N];
         for &(agree, h) in &hyps[..n] {
-            let found = hypothesis_best(llr, &h, agree, level, config, ap.rounds, work, &mut buf);
+            let found = hypothesis_best(llr, &h, agree, level, config, ap.rounds, work, &mut buf, rounds_run);
             if let Some(f) = found {
                 take(f, &mut best);
             }
@@ -2338,7 +2375,7 @@ fn apriori_decode<S: FnMut(&Found) + ?Sized>(
             if let (Some(own), Some(other)) = (hints.own_call(), hints.other_call()) {
                 let h = Hyp::fields(Kind::Qso, own, Some(other));
                 let agree = h.agreement(llr);
-                qso_best = hypothesis_best(llr, &h, agree, level, config, ap.rounds, work, &mut buf);
+                qso_best = hypothesis_best(llr, &h, agree, level, config, ap.rounds, work, &mut buf, rounds_run);
             }
         }
         if let (Kind::Full, Some(f), Some(q)) = (kind, best, qso_best) {
@@ -2473,8 +2510,8 @@ pub struct PassReport {
     /// a decode that confirms an earlier [tier-2](Decode::tier2) entry,
     /// which was never subtracted ([`DecodeList::push`]).
     pub earlier_duplicates: usize,
-    /// Belief-propagation rounds run in the pass, over every candidate and
-    /// both attempts where the second ran
+    /// Belief-propagation rounds run in the pass, over every candidate,
+    /// every attempt that ran and, with hints, every a-priori hypothesis
     /// ([`CandidateScratch::last_rounds`]): a cost, not an outcome.
     pub bp_rounds: usize,
     /// The pass's own counts: its search, the input it fed (in a later

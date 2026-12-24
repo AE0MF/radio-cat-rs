@@ -224,6 +224,7 @@ fn count_slot(
                     &full,
                     &mut work,
                     Some(&mut seen),
+                    &mut 0,
                 );
             }
             cal.events.push_str(&lines);
@@ -454,6 +455,7 @@ pub fn ap_dbg(cfg: &str, wav: &str, hints_path: &str) -> Result<(), String> {
                 &full,
                 &mut work,
                 Some(&mut seen),
+                &mut 0,
             );
         }
     }

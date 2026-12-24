@@ -25,7 +25,8 @@ use std::ops::ControlFlow;
 
 use cat_ft8::decode::apriori::{ApConfig, DecodeHints, Kind, C28_END, CQ_C28};
 use cat_ft8::decode::{
-    Band, CandidateScratch, Decode, DecodeConfig, DecodeList, PassEvent, PassesReport, HOST_DECODES,
+    Band, BpFailure, CandidateScratch, Decode, DecodeConfig, DecodeList, PassEvent, PassesReport,
+    HOST_DECODES,
 };
 use common::*;
 
@@ -523,4 +524,122 @@ fn no_a_priori_decode_in_noise_or_an_empty_slot() {
         assert!(got.0.is_empty(), "slot {i}: {:?}", got.0);
         assert!(got.0 == plain.0 && got.2 == plain.2, "slot {i}");
     }
+}
+
+#[test]
+fn the_counts_take_in_a_priori_decoding() {
+    // Candidate by candidate (the split API), a-priori decoding adds its
+    // hypotheses' belief-propagation rounds to `last_rounds`, and where it
+    // turns a failed candidate into a decode the last attempt's CRC
+    // failure, no longer the result, is counted as an earlier one. Over
+    // the passes the CRC failures are then the plain decode's, and each
+    // pass's rounds at least its.
+    let (s, sent) = qso_slot();
+    let (own, other) = calls();
+    let pairs = [[own, other], [other, own]];
+    let h = DecodeHints {
+        kinds: DecodeHints::PARTY,
+        own: Some(own),
+        other: Some(other),
+        pairs: &pairs,
+    };
+    let pcm: Vec<i16> = s
+        .iter()
+        .map(|&x| (x * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i16)
+        .collect();
+    let audio: Vec<f32> = pcm.iter().map(|&x| f32::from(x) / 32_768.0).collect();
+    let mut w = Work::new(Band::DEFAULT);
+    let mut dec = w.decoder(DecodeConfig::HOST);
+    for block in pcm.chunks(1_000) {
+        dec.feed_i16(block);
+    }
+    let kept = dec.find_candidates().kept;
+    let mut plain_scratch = Box::new(CandidateScratch::new());
+    let mut hinted_scratch = Box::new(CandidateScratch::new());
+    let mut recovered = 0;
+    let mut ran = 0;
+    for i in 0..kept {
+        let plain = dec
+            .decode_candidate_with_audio(i, &mut plain_scratch, &audio, 0, |_| {})
+            .unwrap();
+        let hinted = dec
+            .decode_candidate_hinted(
+                i,
+                &mut hinted_scratch,
+                &audio,
+                0,
+                &h,
+                &ApConfig::HOST,
+                |_| {},
+            )
+            .unwrap();
+        let (pr, pe) = (
+            plain_scratch.last_rounds(),
+            plain_scratch.earlier_crc_failures(),
+        );
+        let (hr, he) = (
+            hinted_scratch.last_rounds(),
+            hinted_scratch.earlier_crc_failures(),
+        );
+        match (&plain, &hinted) {
+            (Err(failure), Ok(d)) => {
+                assert!(d.apriori().is_some(), "{i}");
+                assert!(d.payload.bits() == sent[0].bits(), "{i}");
+                recovered += 1;
+                assert!(hr > pr, "{i}: {hr} {pr}");
+                assert_eq!(
+                    he,
+                    pe + u8::from(*failure == BpFailure::Crc),
+                    "{i}: {failure:?}"
+                );
+            }
+            _ => {
+                assert_eq!(plain.map(|d| d.payload), hinted.map(|d| d.payload), "{i}");
+                assert_eq!(he, pe, "{i}");
+                assert!(hr >= pr, "{i}: {hr} {pr}");
+                ran += usize::from(hr > pr);
+            }
+        }
+    }
+    assert_eq!(recovered, 1);
+    assert!(
+        ran > 0,
+        "a-priori decoding ran on candidates it did not decode"
+    );
+    // Over the passes.
+    let passes = |hints: Option<&DecodeHints<'_>>| {
+        let mut w = Work::new(Band::DEFAULT);
+        let mut dec = w.decoder(DecodeConfig::HOST);
+        let mut store = vec![Decode::EMPTY; HOST_DECODES];
+        let mut list = DecodeList::new(&mut store);
+        let mut audio = s.clone();
+        let mut scratch = Box::new(CandidateScratch::new());
+        let mut rounds = Vec::new();
+        let mut event = |e: PassEvent<'_>| {
+            if let PassEvent::Done(p) = e {
+                rounds.push(p.bp_rounds);
+            }
+            ControlFlow::Continue(())
+        };
+        let report = match hints {
+            None => dec.decode_passes_staged(&mut audio, 0, &mut scratch, &mut list, &mut event),
+            Some(h) => dec.decode_passes_hinted(
+                &mut audio,
+                0,
+                &mut scratch,
+                &mut list,
+                h,
+                &ApConfig::HOST,
+                &mut event,
+            ),
+        };
+        (report, rounds)
+    };
+    let (plain, plain_rounds) = passes(None);
+    let (hinted, hinted_rounds) = passes(Some(&h));
+    assert_eq!(hinted.report.crc_failed, plain.report.crc_failed);
+    assert_eq!(hinted.report.decoded, plain.report.decoded + 1);
+    assert_eq!(plain_rounds.len(), hinted_rounds.len());
+    assert!(plain_rounds.iter().zip(&hinted_rounds).all(|(p, h)| h >= p));
+    assert!(hinted_rounds[0] > plain_rounds[0]);
 }
