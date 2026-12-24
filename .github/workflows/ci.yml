@@ -117,13 +117,19 @@ jobs:
           cargo clippy -p cat-ft8 --no-default-features --target thumbv8m.main-none-eabihf -- -D warnings
           CARGO_TARGET_DIR=target/embedded-check cat-ft8/embedded-check/check.sh
 
-      - name: cat-ft8 library on its minimum Rust (1.75)
-        # The crate's rust-version is 1.75; newer `core` methods (such as
-        # `f32::abs`, in `core` only from 1.85) must not slip into the
-        # no_std library. Tests and binaries may use the CI toolchain.
+      - name: cat-ft8 library and binaries on its minimum Rust (1.75)
+        # The crate's rust-version is 1.75; newer `core` and `std` methods
+        # (such as `f32::abs`, in `core` only from 1.85) must not slip into
+        # what a user of the crate builds: the no_std library, the library
+        # with std (the default), the two binaries, and the library with
+        # the profile feature. Tests, examples and benches may use the CI
+        # toolchain.
         run: |
           rustup toolchain install 1.75 --profile minimal
           cargo +1.75 build -p cat-ft8 --no-default-features --lib
+          cargo +1.75 build -p cat-ft8 --lib
+          cargo +1.75 build -p cat-ft8 --bins
+          cargo +1.75 build -p cat-ft8 --lib --features profile
 
       - name: cat-ft8 feature combinations and docs
         # Default-off code is code CI does not otherwise build (ADR 0024):
