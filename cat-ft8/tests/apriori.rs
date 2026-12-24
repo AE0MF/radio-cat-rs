@@ -425,3 +425,102 @@ fn the_settings_can_be_written_out_in_full_with_any_features() {
     };
     assert_eq!(ap, ApConfig::HOST);
 }
+
+/// A slot with one signal at `snr_db` in white noise of `seed`.
+fn one_signal(message: &str, snr_db: f64, seed: u64) -> (Vec<f32>, u128) {
+    let (s, p) = slot(
+        &[Signal {
+            message,
+            base_hz: 1_234.5,
+            dt: 0.21,
+            snr_db,
+        }],
+        seed,
+    );
+    (s, p[0].bits())
+}
+
+#[test]
+fn the_own_call_kind_recovers_a_message_to_the_own_call() {
+    // `K1ABC G4XYZ IO91` at −20 dB: the plain decode misses it; the own
+    // call K1ABC in the first field recovers it; another own call, or the
+    // kind disabled, does not.
+    let (s, sent) = one_signal("K1ABC G4XYZ IO91", -20.0, 3);
+    let plain = run(&s, None);
+    assert!(plain.0.iter().all(|d| d.0 != sent));
+    let (own, _) = calls();
+    let h = DecodeHints {
+        kinds: Kind::Own.bit(),
+        own: Some(own),
+        other: None,
+        pairs: &[],
+    };
+    let got = run(&s, Some((&h, &ApConfig::HOST)));
+    let d = got.0.iter().find(|d| d.0 == sent).expect("recovered");
+    assert_eq!(d.9, Some(Kind::Own));
+    assert!(d.8, "tier 2");
+    assert!(got.2 == plain.2, "not subtracted");
+    for h in [
+        DecodeHints {
+            own: DecodeHints::call("JA1XYZ"),
+            ..h
+        },
+        DecodeHints {
+            kinds: DecodeHints::PARTY & !Kind::Own.bit() & !Kind::Cq.bit(),
+            ..h
+        },
+    ] {
+        let got = run(&s, Some((&h, &ApConfig::HOST)));
+        assert!(got.0 == plain.0 && got.2 == plain.2, "{h:?}");
+    }
+}
+
+#[test]
+fn the_cq_kind_recovers_a_cq() {
+    // `CQ W9XYZ EN37` at −20.5 dB: the plain decode misses it; the CQ kind
+    // recovers it with no calls given; with the kind disabled, nothing.
+    let (s, sent) = one_signal("CQ W9XYZ EN37", -20.5, 1);
+    let plain = run(&s, None);
+    assert!(plain.0.iter().all(|d| d.0 != sent));
+    let h = DecodeHints {
+        kinds: Kind::Cq.bit(),
+        ..DecodeHints::default()
+    };
+    let got = run(&s, Some((&h, &ApConfig::HOST)));
+    let d = got.0.iter().find(|d| d.0 == sent).expect("recovered");
+    assert_eq!((d.9, d.8), (Some(Kind::Cq), true));
+    let off = DecodeHints {
+        kinds: DecodeHints::PARTY & !Kind::Cq.bit(),
+        own: DecodeHints::call("JA1XYZ"),
+        ..h
+    };
+    let got = run(&s, Some((&off, &ApConfig::HOST)));
+    assert!(got.0 == plain.0 && got.2 == plain.2);
+}
+
+#[test]
+fn no_a_priori_decode_in_noise_or_an_empty_slot() {
+    // Every kind enabled with a QSO's calls and pairs (CQ included): an
+    // empty slot and slots of white noise give no decode at all, the
+    // plain decode's result bit for bit.
+    let (own, other) = calls();
+    let pairs = [[own, other], [other, own], [CQ_C28, own], [CQ_C28, other]];
+    let h = DecodeHints {
+        kinds: DecodeHints::PARTY,
+        own: Some(own),
+        other: Some(other),
+        pairs: &pairs,
+    };
+    let mut slots = vec![vec![0.0f32; cat_ft8::SLOT_SAMPLES]];
+    for seed in 1..=12 {
+        let mut s = vec![0.0f32; cat_ft8::SLOT_SAMPLES];
+        add_noise(&mut s, NOISE_RMS, 0x6e6f_6973_6500 + seed);
+        slots.push(s);
+    }
+    for (i, s) in slots.iter().enumerate() {
+        let plain = run(s, None);
+        let got = run(s, Some((&h, &ApConfig::HOST)));
+        assert!(got.0.is_empty(), "slot {i}: {:?}", got.0);
+        assert!(got.0 == plain.0 && got.2 == plain.2, "slot {i}");
+    }
+}

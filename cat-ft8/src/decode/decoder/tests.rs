@@ -2981,3 +2981,45 @@ fn tier2_covers_a_priori_decodes_and_osd_tier2_does_not() {
         assert_eq!(ap.score(), 1_000);
     }
 }
+
+#[test]
+fn a_later_plain_decode_clears_an_a_priori_entrys_kind() {
+    // An a-priori decode is a tier-2 entry with its kind; a later decode
+    // of the same payload that relies on no hypothesis confirms it and
+    // takes its place: no longer tier 2, and no kind. In the same pass and
+    // in a later one.
+    let payload = crate::pack("K1ABC W9XYZ -11", &mut NoHashes).unwrap();
+    let ap = |candidate: u16| Decode {
+        payload,
+        candidate,
+        score_flags: Decode::score_and(2_000, TIER2 | (i32::from(Kind::Qso.number()) << AP_SHIFT)),
+        ..Decode::EMPTY
+    };
+    let plain = |candidate: u16| Decode {
+        payload,
+        candidate,
+        score_flags: Decode::score_and(5_000, 0),
+        ..Decode::EMPTY
+    };
+    for later_pass in [false, true] {
+        let mut store = [Decode::EMPTY; 4];
+        let mut list = DecodeList::new(&mut store);
+        list.push(0, &Ok(ap(0))).unwrap();
+        assert_eq!(list.finish_payloads()[0].apriori(), Some(Kind::Qso));
+        // Another a-priori decode does not confirm it.
+        list.push(1, &Ok(ap(1))).unwrap();
+        assert_eq!(list.finish_payloads()[0].apriori(), Some(Kind::Qso));
+        let next = if later_pass {
+            list.next_pass();
+            0
+        } else {
+            2
+        };
+        list.push(next, &Ok(plain(next as u16))).unwrap();
+        let e = list.finish_payloads()[0];
+        assert_eq!(list.finish_payloads().len(), 1);
+        assert_eq!((e.apriori(), e.tier2(), e.score()), (None, false, 5_000));
+        // The entry keeps its own candidate index.
+        assert_eq!(e.candidate, 0);
+    }
+}
