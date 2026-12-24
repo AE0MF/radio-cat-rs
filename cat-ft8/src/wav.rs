@@ -64,6 +64,8 @@ pub fn write_wav<W: Write>(mut w: W, samples: &[f32], sample_rate: u32) -> io::R
         body.extend_from_slice(&v.to_le_bytes());
     }
     w.write_all(&body)?;
+    // A buffered writer reports a failed final write only here.
+    w.flush()?;
     Ok(clipped)
 }
 
@@ -291,6 +293,25 @@ mod tests {
         assert_eq!(&buf[..4], b"RIFF");
         assert_eq!(&buf[24..28], &12_000u32.to_le_bytes());
         assert_eq!(&buf[44..], &[0, 0, 0xff, 0x7f, 0x00, 0x80]);
+    }
+
+    #[test]
+    fn a_failed_flush_is_reported() {
+        /// Accepts every write; fails every flush.
+        struct NoFlush(usize);
+        impl Write for NoFlush {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.0 += buf.len();
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Err(io::Error::other("flush failed"))
+            }
+        }
+        let mut w = NoFlush(0);
+        let err = write_wav(&mut w, &[0.0, 0.5], 12_000).unwrap_err();
+        assert_eq!(err.to_string(), "flush failed");
+        assert_eq!(w.0, 44 + 4);
     }
 
     #[test]
