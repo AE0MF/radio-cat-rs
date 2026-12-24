@@ -4943,3 +4943,17 @@ N4 as in "After N1".
   section/state with the oracle and read the index from its payload bits.
 - A field-level payload API (bit offsets and widths, the `c28` of one
   call) for a-priori decoding.
+- The subtraction's drift estimate needs a sounder method. The phase of
+  each group of symbols is known only within ±3.125 Hz, so a drift above
+  about 0.6 Hz/s wraps between groups and the present least-squares line
+  cannot follow it. An attempt to unwrap the groups before the fit was
+  left out: on recorded off-air audio it chose steep lines (1.5 Hz/s or
+  more) for about 4% of subtractions and left more of those signals
+  behind, while synthetic slots barely showed it. Any new method is
+  checked on recorded audio, not only on synthetic signals, and must not
+  leave more behind than the present one.
+- Widening the second attempt and OSD-1 from the first 10 to the first 20
+  candidates of each pass gave more decodes confirmed by the reference
+  decoder on the development recordings, for about 10% more CPU (a rough
+  figure from parallel runs). To be evaluated on fresh data, with the
+  memory and the embedded targets' time, before it changes a preset.
