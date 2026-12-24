@@ -509,6 +509,16 @@ fn hints_mistakes_are_errors() {
         2,
         "--hints needs --config host",
     );
+    // Settings out of range (only the measurement settings of a `profile`
+    // build can make them).
+    #[cfg(feature = "profile")]
+    for cfg in [
+        "host,ap=host,aps=0",
+        "host,ap=host,apt=9",
+        "host,ap=host,apfr=-1",
+    ] {
+        fail(&["--config", cfg, "--hints", &h], 2, "out of range");
+    }
     // A hints file's lines: each mistake named with its line.
     for (text, needle) in [
         (

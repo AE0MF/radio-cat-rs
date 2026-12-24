@@ -1423,7 +1423,8 @@ impl<'a> Decoder<'a> {
 
     /// [`Decoder::decode_candidate_with_audio`] with a-priori decoding
     /// ([`super::apriori`]): `hints` and its settings `ap`
-    /// ([`ApConfig::HOST`] for the host presets). A caller running pass 1
+    /// ([`ApConfig::HOST`] for the host presets; settings that fail
+    /// [`ApConfig::check`] run no a-priori decoding). A caller running pass 1
     /// itself (as for [`Decoder::decode_further_passes_hinted`]) decodes
     /// each candidate this way to get [`Decoder::decode_passes_hinted`]'s
     /// results.
@@ -1438,7 +1439,7 @@ impl<'a> Decoder<'a> {
         ap: &ApConfig,
         done: impl FnMut(Stage),
     ) -> Option<CandidateResult> {
-        let h = Hinted { hints, ap };
+        let h = Hinted::new(hints, ap);
         self.decode_candidate_audio_hints(index, scratch, audio, skip, h, done)
     }
 
@@ -1750,7 +1751,8 @@ impl<'a> Decoder<'a> {
     /// [`Decoder::decode_passes_staged`] with a-priori decoding
     /// ([`super::apriori`]) on every pass: `hints` and its settings `ap`
     /// ([`ApConfig::HOST`] for the host presets). With no kind enabled
-    /// that its hints can run, the result is
+    /// that its hints can run, or settings that fail [`ApConfig::check`],
+    /// the result is
     /// [`Decoder::decode_passes_staged`]'s bit for bit; a caller with no
     /// hints calls that.
     #[allow(clippy::too_many_arguments)]
@@ -1764,7 +1766,7 @@ impl<'a> Decoder<'a> {
         ap: &ApConfig,
         mut event: impl FnMut(PassEvent<'_>) -> ControlFlow<()>,
     ) -> PassesReport {
-        let h = Hinted { hints, ap };
+        let h = Hinted::new(hints, ap);
         list.clear();
         let mut stop = false;
         let first = self.pass(1, audio, skip, scratch, list, h, &mut event, &mut stop);
@@ -1843,7 +1845,7 @@ impl<'a> Decoder<'a> {
         ap: &ApConfig,
         event: impl FnMut(PassEvent<'_>) -> ControlFlow<()>,
     ) -> PassesReport {
-        let h = Hinted { hints, ap };
+        let h = Hinted::new(hints, ap);
         self.further_passes(audio, skip, scratch, list, false, h, event)
     }
 
@@ -2362,17 +2364,26 @@ impl HintSource for NoHints {
     }
 }
 
-/// The caller's hints and settings ([`HintSource`]).
+/// The caller's hints and settings ([`HintSource`]); none if the settings
+/// fail [`ApConfig::check`].
 #[derive(Clone, Copy)]
 struct Hinted<'a, 'h> {
     hints: &'a DecodeHints<'h>,
     ap: &'a ApConfig,
+    valid: bool,
+}
+
+impl<'a, 'h> Hinted<'a, 'h> {
+    fn new(hints: &'a DecodeHints<'h>, ap: &'a ApConfig) -> Self {
+        let valid = ap.check().is_ok();
+        Hinted { hints, ap, valid }
+    }
 }
 
 impl HintSource for Hinted<'_, '_> {
     #[inline(always)]
     fn get(&self) -> Option<(&DecodeHints<'_>, &ApConfig)> {
-        Some((self.hints, self.ap))
+        self.valid.then_some((self.hints, self.ap))
     }
 }
 

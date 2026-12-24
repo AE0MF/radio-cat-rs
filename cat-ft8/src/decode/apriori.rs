@@ -51,6 +51,7 @@
 //! `no_std`, no heap: the hints are borrowed from the caller's storage.
 
 use crate::message::{pack, NoHashes, MAXGRID4};
+use crate::Error;
 
 /// The number of hypothesis kinds.
 pub const KINDS: usize = 5;
@@ -288,6 +289,43 @@ impl ApConfig {
         full_rival: Some(FULL_RIVAL_HOST),
     };
 
+    /// The largest [`KindRule::limit`] [`ApConfig::check`] accepts: half
+    /// the 174-bit codeword.
+    pub const MAX_LIMIT: u8 = 87;
+    /// The largest [`ApConfig::scale`] [`ApConfig::check`] accepts.
+    pub const MAX_SCALE: f32 = 100.0;
+    /// The most pair hypotheses tried per candidate ([`ApConfig::top`]).
+    pub const MAX_TOP: u8 = 8;
+
+    /// [`Error::InvalidConfig`] unless every setting is in range: each
+    /// kind's limit at most [`ApConfig::MAX_LIMIT`] and least agreement
+    /// from −1 to 1; the scale above 0 and at most
+    /// [`ApConfig::MAX_SCALE`]; at least one round; 1 to
+    /// [`ApConfig::MAX_TOP`] pairs; a purity limit of 0 or more; a rival
+    /// margin, if any, finite and 0 or more. NaN is out of range
+    /// everywhere. The hinted entry points run no a-priori decoding with
+    /// settings that fail this (their result is then the plain entry
+    /// point's).
+    pub fn check(&self) -> Result<(), Error> {
+        let rules_ok = self
+            .rules
+            .iter()
+            .all(|r| r.limit <= Self::MAX_LIMIT && (-1.0..=1.0).contains(&r.min_agree));
+        // Each comparison is false for NaN.
+        let scale_ok = self.scale > 0.0 && self.scale <= Self::MAX_SCALE;
+        let top_ok = (1..=Self::MAX_TOP).contains(&self.top);
+        let purity_ok = self.max_purity >= 0.0;
+        let rival_ok = match self.full_rival {
+            None => true,
+            Some(x) => (0.0..=f32::MAX).contains(&x),
+        };
+        if rules_ok && scale_ok && self.rounds >= 1 && top_ok && purity_ok && rival_ok {
+            Ok(())
+        } else {
+            Err(Error::InvalidConfig)
+        }
+    }
+
     /// Kind `k`'s rule.
     pub const fn rule(&self, k: Kind) -> &KindRule {
         &self.rules[k.index()]
@@ -433,5 +471,52 @@ mod tests {
         assert_eq!(h.rule(Kind::Own).min_score, 3_700);
         assert_eq!((h.scale, h.max_purity, h.top, h.rounds), (3.0, 0.5, 2, 30));
         assert_eq!(h.full_rival, Some(FULL_RIVAL_HOST));
+        assert_eq!(h.check(), Ok(()));
+    }
+
+    #[test]
+    fn settings_out_of_range_fail_the_check() {
+        let h = ApConfig::HOST;
+        let bad: [fn(&mut ApConfig); 17] = [
+            |a| a.rules[0].limit = ApConfig::MAX_LIMIT + 1,
+            |a| a.rules[4].limit = 255,
+            |a| a.rules[1].min_agree = 1.01,
+            |a| a.rules[2].min_agree = -1.01,
+            |a| a.rules[3].min_agree = f32::NAN,
+            |a| a.scale = 0.0,
+            |a| a.scale = -3.0,
+            |a| a.scale = ApConfig::MAX_SCALE * 1.01,
+            |a| a.scale = f32::NAN,
+            |a| a.rounds = 0,
+            |a| a.top = 0,
+            |a| a.top = ApConfig::MAX_TOP + 1,
+            |a| a.max_purity = -0.1,
+            |a| a.max_purity = f32::NAN,
+            |a| a.full_rival = Some(-0.5),
+            |a| a.full_rival = Some(f32::INFINITY),
+            |a| a.full_rival = Some(f32::NAN),
+        ];
+        for (i, f) in bad.iter().enumerate() {
+            let mut a = h;
+            f(&mut a);
+            assert_eq!(a.check(), Err(Error::InvalidConfig), "{i}: {a:?}");
+        }
+        // The edges of each range pass.
+        let good: [fn(&mut ApConfig); 9] = [
+            |a| a.rules[0].limit = ApConfig::MAX_LIMIT,
+            |a| a.rules[1].min_agree = 1.0,
+            |a| a.rules[2].min_agree = -1.0,
+            |a| a.scale = ApConfig::MAX_SCALE,
+            |a| a.rounds = 1,
+            |a| a.top = ApConfig::MAX_TOP,
+            |a| a.max_purity = 0.0,
+            |a| a.max_purity = f32::INFINITY,
+            |a| a.full_rival = None,
+        ];
+        for (i, f) in good.iter().enumerate() {
+            let mut a = h;
+            f(&mut a);
+            assert_eq!(a.check(), Ok(()), "{i}: {a:?}");
+        }
     }
 }

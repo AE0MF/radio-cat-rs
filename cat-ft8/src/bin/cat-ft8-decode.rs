@@ -175,6 +175,9 @@ fn parse() -> Result<Parsed, String> {
     if a.setup.ap.is_some() && a.hints.is_none() {
         return Err(format!("a-priori settings need --hints\n{USAGE}"));
     }
+    if a.setup.ap.is_some_and(|ap| ap.check().is_err()) {
+        return Err(format!("a-priori settings out of range\n{USAGE}"));
+    }
     Ok(Parsed::Run(a))
 }
 

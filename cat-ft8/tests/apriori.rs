@@ -13,7 +13,8 @@
 // limitations under the License.
 
 //! A-priori decoding end to end: a hinted decode with no hints, no
-//! settings or no kind enabled is the plain decode bit for bit (list,
+//! settings, settings out of range or no kind enabled is the plain decode
+//! bit for bit (list,
 //! report and residual); with a QSO's hints or a call pair the host
 //! presets recover a message the plain decode misses, report its kind, and
 //! leave it unsubtracted.
@@ -105,10 +106,22 @@ fn with_no_kind_that_can_run_it_is_the_plain_decode() {
     for r in &mut no_rank.rules {
         r.max_rank = 0;
     }
+    // Settings out of range: no a-priori decoding at all.
+    let out_of_range = ApConfig {
+        scale: 0.0,
+        ..ApConfig::HOST
+    };
+    assert!(out_of_range.check().is_err());
+    let negative_margin = ApConfig {
+        full_rival: Some(-1.0),
+        ..ApConfig::HOST
+    };
     for (name, h, ap) in [
         ("no kind", &no_kind, &ApConfig::HOST),
         ("the pair kind with no pairs", &no_pairs, &ApConfig::HOST),
         ("every rank limit 0", &all, &no_rank),
+        ("a scale of 0", &all, &out_of_range),
+        ("a negative rival margin", &all, &negative_margin),
     ] {
         let got = run(&s, Some((h, ap)));
         assert!(got.0 == plain.0, "{name}: list");
