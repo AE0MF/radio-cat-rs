@@ -372,3 +372,19 @@ fn hinted_pass_one_fed_in_blocks_then_hinted_further_passes_equal_decode_passes_
         }
     }
 }
+
+#[test]
+fn the_settings_can_be_written_out_in_full_with_any_features() {
+    // A struct literal with every public field: the `profile` feature
+    // must not add a field to `ApConfig` (its measurement modes are the
+    // decoder configuration's).
+    let ap = ApConfig {
+        rules: ApConfig::HOST.rules,
+        scale: 3.0,
+        rounds: 30,
+        top: 2,
+        max_purity: 0.5,
+        full_rival: Some(0.0),
+    };
+    assert_eq!(ap, ApConfig::HOST);
+}

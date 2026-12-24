@@ -836,8 +836,12 @@ fn memory_per_item_is_bounded() {
     assert!(size_of::<CandidateScratch>() <= 5_900);
     assert!(size_of::<Candidate>() <= 8);
     // Borrows, counters and the configuration (232 B with 64-bit
-    // pointers, 8 of them the multi-symbol attempt's setting).
-    assert!(size_of::<Decoder<'static>>() <= 232);
+    // pointers, 8 of them the multi-symbol attempt's setting; with the
+    // `profile` feature, a-priori decoding's measurement modes add theirs,
+    // up to 8 B with padding).
+    #[cfg(feature = "profile")]
+    assert!(size_of::<Measure>() <= 8);
+    assert!(size_of::<Decoder<'static>>() <= 232 + if cfg!(feature = "profile") { 8 } else { 0 });
 }
 
 #[test]
@@ -2714,6 +2718,12 @@ fn confused_llr(text: &str, w: u128) -> ([f32; N], u128) {
 
 /// The whole-message kind alone, with `ap`, on `llr`.
 fn whole_only(llr: &[f32; N], ap: &ApConfig) -> Option<Found> {
+    whole_only_with(llr, ap, &DecodeConfig::HOST)
+}
+
+/// [`whole_only`] with the decoder configuration `config` (its rule and
+/// measurement modes).
+fn whole_only_with(llr: &[f32; N], ap: &ApConfig, config: &DecodeConfig) -> Option<Found> {
     let own = DecodeHints::call("K1ABC").unwrap();
     let other = DecodeHints::call("W9XYZ").unwrap();
     let hints = DecodeHints {
@@ -2723,16 +2733,7 @@ fn whole_only(llr: &[f32; N], ap: &ApConfig) -> Option<Found> {
         pairs: &[],
     };
     let mut work = Box::new(Work::new());
-    apriori_decode(
-        llr,
-        0,
-        0,
-        &hints,
-        ap,
-        CheckRule::SumProduct,
-        &mut work,
-        NOT_SEEN,
-    )
+    apriori_decode(llr, 0, 0, &hints, ap, config, &mut work, NOT_SEEN)
 }
 
 /// The two false whole-message decodes of the development data: a
@@ -2767,10 +2768,12 @@ fn whole_message_loses_to_a_nearer_report_of_the_same_calls() {
         // A margin's trace: the margin in quarters of the mean magnitude.
         #[cfg(feature = "profile")]
         {
-            let mut traced = unchecked;
-            traced.measure.trace = Trace::RivalMargin;
+            let traced = DecodeConfig::HOST.with_ap_measure(Measure {
+                trace: Trace::RivalMargin,
+                ..Measure::HOST
+            });
             let m = hypothesis::mean_magnitude(&llr);
-            let t = whole_only(&llr, &traced).unwrap().rounds;
+            let t = whole_only_with(&llr, &unchecked, &traced).unwrap().rounds;
             assert_eq!(t, ((d_rival - d_rrr) / m * 4.0 + 128.5) as u8);
         }
     }
@@ -2945,7 +2948,7 @@ fn nothing_is_tried_on_a_candidate_with_an_erased_symbol() {
             0,
             &hints,
             &ApConfig::HOST,
-            CheckRule::SumProduct,
+            &DecodeConfig::HOST,
             work,
             NOT_SEEN,
         )

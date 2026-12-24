@@ -201,7 +201,7 @@ fn count_slot(
                 }
             };
             for amplitude in [true, false] {
-                if skip_soft(ap.measure.soft, amplitude) {
+                if skip_soft(full.ap_measure.soft, amplitude) {
                     continue;
                 }
                 soft_now.set(u8::from(amplitude));
@@ -221,7 +221,7 @@ fn count_slot(
                     c.score,
                     &hints,
                     &every,
-                    full.rule,
+                    &full,
                     &mut work,
                     Some(&mut seen),
                 );
@@ -436,7 +436,7 @@ pub fn ap_dbg(cfg: &str, wav: &str, hints_path: &str) -> Result<(), String> {
             );
         };
         for amplitude in [true, false] {
-            if skip_soft(ap.measure.soft, amplitude) {
+            if skip_soft(full.ap_measure.soft, amplitude) {
                 continue;
             }
             if amplitude {
@@ -451,7 +451,7 @@ pub fn ap_dbg(cfg: &str, wav: &str, hints_path: &str) -> Result<(), String> {
                 c.score,
                 &hints,
                 &every,
-                full.rule,
+                &full,
                 &mut work,
                 Some(&mut seen),
             );

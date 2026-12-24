@@ -99,6 +99,8 @@ use super::bp::{decode_soft, BpDecode, BpFailure, BpScratch, CheckRule};
 use super::fft::FftBuffer;
 use super::frontend::BIN_HZ;
 use super::frontend::{Band, FrontEnd, Spectrogram};
+#[cfg(feature = "profile")]
+use super::hypothesis::Measure;
 use super::hypothesis::{self, Found, Hyp, SoftBits, Trace};
 use super::multi_symbol;
 use super::osd::{self, OsdScratch};
@@ -242,6 +244,12 @@ pub struct DecodeConfig {
     /// [`DecodeConfig::SMALL`] (which has no OSD); `None` turns it off,
     /// and the output is then as without it.
     pub order2: Option<Order2Config>,
+    /// A-priori decoding's measurement-only modes (the `profile` feature;
+    /// UNSTABLE). Here rather than in [`ApConfig`], whose fields are all
+    /// public, so that the feature does not change that type's fields.
+    #[cfg(feature = "profile")]
+    #[doc(hidden)]
+    pub ap_measure: Measure,
 }
 
 /// Ordered-statistics decoding of order 1 (OSD-1) after belief propagation
@@ -476,6 +484,8 @@ impl DecodeConfig {
         retry: 10,
         multi_symbol: Some(MultiSymbolConfig::new(3_000, 28)),
         order2: Some(Order2Config::new(32, 28)),
+        #[cfg(feature = "profile")]
+        ap_measure: Measure::HOST,
     };
 
     /// Small targets: normalised min-sum, which costs about a third as
@@ -499,6 +509,49 @@ impl DecodeConfig {
         order2: None,
         ..DecodeConfig::HOST
     };
+
+    /// With a-priori decoding's measurement-only modes (UNSTABLE).
+    #[cfg(feature = "profile")]
+    #[doc(hidden)]
+    pub const fn with_ap_measure(self, ap_measure: Measure) -> Self {
+        DecodeConfig { ap_measure, ..self }
+    }
+
+    /// The soft bits a-priori hypotheses run on.
+    #[inline(always)]
+    pub(crate) fn ap_soft(&self) -> SoftBits {
+        #[cfg(feature = "profile")]
+        return self.ap_measure.soft;
+        #[cfg(not(feature = "profile"))]
+        SoftBits::Amplitude
+    }
+
+    /// What an a-priori decode's `rounds` reports.
+    #[inline(always)]
+    pub(crate) fn ap_trace(&self) -> Trace {
+        #[cfg(feature = "profile")]
+        return self.ap_measure.trace;
+        #[cfg(not(feature = "profile"))]
+        Trace::Rounds
+    }
+
+    /// Whether an a-priori decode's distance is over all 174 bits.
+    #[inline(always)]
+    pub(crate) fn ap_total(&self) -> bool {
+        #[cfg(feature = "profile")]
+        return self.ap_measure.total;
+        #[cfg(not(feature = "profile"))]
+        true
+    }
+
+    /// Whether an a-priori decode is subtracted on its own evidence.
+    #[inline(always)]
+    pub(crate) fn ap_subtract(&self) -> bool {
+        #[cfg(feature = "profile")]
+        return self.ap_measure.subtract;
+        #[cfg(not(feature = "profile"))]
+        false
+    }
 
     /// With check-node rule `rule`.
     pub const fn with_rule(self, rule: CheckRule) -> Self {
@@ -1516,7 +1569,7 @@ impl<'a> Decoder<'a> {
             (Err(failure), Some((h, ap))) if index < ap.rank_limit(h) => {
                 let mut found = None;
                 for amplitude in [true, false] {
-                    match (ap.soft(), amplitude) {
+                    match (self.config.ap_soft(), amplitude) {
                         (SoftBits::First, true) | (SoftBits::Amplitude | SoftBits::Last, false) => {
                             continue
                         }
@@ -1530,16 +1583,8 @@ impl<'a> Decoder<'a> {
                             );
                         }
                     }
-                    found = apriori_decode(
-                        llr,
-                        index,
-                        c.score,
-                        h,
-                        ap,
-                        self.config.rule,
-                        work,
-                        NOT_SEEN,
-                    );
+                    found =
+                        apriori_decode(llr, index, c.score, h, ap, &self.config, work, NOT_SEEN);
                     if found.is_some() {
                         break;
                     }
@@ -1548,7 +1593,7 @@ impl<'a> Decoder<'a> {
                 match found {
                     Some(f) => {
                         ap_kind = f.kind.number();
-                        let rounds = match ap.trace() {
+                        let rounds = match self.config.ap_trace() {
                             Trace::Agreement => (f.agree.max(0.0) * 100.0 + 0.5) as u8,
                             Trace::Purity => (hypothesis::tone_purity(llr) * 100.0 + 0.5) as u8,
                             Trace::Rounds | Trace::RivalMargin => f.rounds,
@@ -1556,8 +1601,8 @@ impl<'a> Decoder<'a> {
                         Ok(BpDecode {
                             payload: f.payload,
                             rounds,
-                            hard_errors: f.tested(ap.total()).min(255) as u8,
-                            tier2: !ap.subtract(),
+                            hard_errors: f.tested(self.config.ap_total()).min(255) as u8,
+                            tier2: !self.config.ap_subtract(),
                         })
                     }
                     None => Err(failure),
@@ -2139,7 +2184,7 @@ fn apriori_decode<S: FnMut(&Found) + ?Sized>(
     score: i32,
     hints: &DecodeHints<'_>,
     ap: &ApConfig,
-    rule: CheckRule,
+    config: &DecodeConfig,
     work: &mut Work,
     mut seen: Option<&mut S>,
 ) -> Option<Found> {
@@ -2149,7 +2194,7 @@ fn apriori_decode<S: FnMut(&Found) + ?Sized>(
     let m = hypothesis::mean_magnitude(llr);
     let level = ap.scale * m;
     let calibrating = seen.is_some();
-    let total = ap.total();
+    let total = config.ap_total();
     let mut out: Option<Found> = None;
     // The QSO's two calls before its whole messages: a whole message is a
     // decode only if the QSO's own search (which also finds the reports a
@@ -2231,7 +2276,7 @@ fn apriori_decode<S: FnMut(&Found) + ?Sized>(
             let known = h.disagreements(llr);
             h.apply(llr, level, &mut buf);
             let mut found = None;
-            if let Ok(d) = decode_soft(&buf, rule, ap.rounds, work.bp()) {
+            if let Ok(d) = decode_soft(&buf, config.rule, ap.rounds, work.bp()) {
                 if h.keeps(d.payload.bits()) && hypothesis::plain_message(&d.payload) {
                     found = Some(Found {
                         kind,
@@ -2276,7 +2321,7 @@ fn apriori_decode<S: FnMut(&Found) + ?Sized>(
                 // count (`seen`), which counts every codeword before it.
                 if kind == Kind::Full && !calibrating {
                     #[cfg(feature = "profile")]
-                    if ap.trace() == Trace::RivalMargin {
+                    if config.ap_trace() == Trace::RivalMargin {
                         let (own, rival) = hypothesis::full_rival(llr, f.payload.bits());
                         f.rounds = ((rival - own) / m * 4.0 + 128.5) as u8;
                     }

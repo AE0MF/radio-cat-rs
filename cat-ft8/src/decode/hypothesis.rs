@@ -58,7 +58,8 @@ pub enum Trace {
     RivalMargin,
 }
 
-/// [`ApConfig`]'s measurement-only modes (the `profile` feature).
+/// A-priori decoding's measurement-only modes (the `profile` feature),
+/// carried by `DecodeConfig::ap_measure`.
 #[cfg(feature = "profile")]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Measure {
@@ -83,16 +84,27 @@ impl Measure {
         subtract: false,
         trace: Trace::Rounds,
     };
+
+    /// The measurement starting point that goes with [`ApConfig::new`]:
+    /// the first attempt's soft bits, the distance over the bits not
+    /// fixed.
+    pub const START: Measure = Measure {
+        soft: SoftBits::First,
+        total: false,
+        subtract: false,
+        trace: Trace::Rounds,
+    };
 }
 
 /// Applies one `KEY=VALUE` setting of the measurement tools (the decode
 /// command built with `profile`, and the bench) to `ap` (`None`: no
-/// settings yet). Returns `Ok(false)` if `key` is not an a-priori setting.
+/// settings yet) and `measure` (the decoder configuration's
+/// `ap_measure`). Returns `Ok(false)` if `key` is not an a-priori setting.
 ///
-/// `ap=host` ([`ApConfig::HOST`]); `ap=R:L1/L2/L3/L4/L5` (rank limit R
-/// for every kind but the two-call kind, which keeps an earlier setting's,
-/// and the limits by kind number, on [`ApConfig::new`] if nothing came
-/// before); then, each after an `ap=`: `aps0=S/…` least sync scores and
+/// `ap=host` ([`ApConfig::HOST`], [`Measure::HOST`]); `ap=R:L1/L2/L3/L4/L5`
+/// (rank limit R for every kind but the two-call kind, which keeps an
+/// earlier setting's, and the limits by kind number, on [`ApConfig::new`]
+/// and [`Measure::START`] if nothing came before); then, each after an `ap=`: `aps0=S/…` least sync scores and
 /// `apg=G/…` least agreements by kind (a shorter list repeats its last);
 /// `aps` scale, `apr` rounds, `apt` pairs tried, `apso` soft bits (0
 /// first, 1 amplitude, 2 last, 3 amplitude then first), `aptot` total
@@ -102,6 +114,7 @@ impl Measure {
 #[cfg(feature = "profile")]
 pub fn apply_setting(
     ap: &mut Option<ApConfig>,
+    measure: &mut Measure,
     key: &str,
     value: &str,
 ) -> Result<bool, &'static str> {
@@ -119,7 +132,10 @@ pub fn apply_setting(
     }
     let num = |v: &str| v.parse::<f32>().map_err(|_| "a bad number");
     match key {
-        "ap" if value == "host" => *ap = Some(ApConfig::HOST),
+        "ap" if value == "host" => {
+            *ap = Some(ApConfig::HOST);
+            *measure = Measure::HOST;
+        }
         "ap" => {
             let (r, l) = value
                 .split_once(':')
@@ -129,7 +145,10 @@ pub fn apply_setting(
             for (i, x) in l.split('/').enumerate().take(KINDS) {
                 limits[i] = x.parse().map_err(|_| "ap: a bad limit")?;
             }
-            let mut a = ap.unwrap_or(ApConfig::new(r, limits));
+            let mut a = ap.unwrap_or_else(|| {
+                *measure = Measure::START;
+                ApConfig::new(r, limits)
+            });
             for k in Kind::ALL {
                 let rule = &mut a.rules[k.index()];
                 rule.limit = limits[k.index()];
@@ -164,7 +183,7 @@ pub fn apply_setting(
                 "apr" => a.rounds = num(value)? as u8,
                 "apt" => a.top = num(value)? as u8,
                 "apso" => {
-                    a.measure.soft = match value {
+                    measure.soft = match value {
                         "0" => SoftBits::First,
                         "1" => SoftBits::Amplitude,
                         "2" => SoftBits::Last,
@@ -172,12 +191,12 @@ pub fn apply_setting(
                         _ => return Err("apso is 0, 1, 2 or 3"),
                     }
                 }
-                "aptot" => a.measure.total = num(value)? != 0.0,
-                "apsub" => a.measure.subtract = num(value)? != 0.0,
+                "aptot" => measure.total = num(value)? != 0.0,
+                "apsub" => measure.subtract = num(value)? != 0.0,
                 "apq" => a.rules[Kind::Qso.index()].max_rank = num(value)? as u16,
                 "apmp" => a.max_purity = num(value)?,
                 "aptr" => {
-                    a.measure.trace = match value {
+                    measure.trace = match value {
                         "0" => Trace::Rounds,
                         "1" => Trace::Agreement,
                         "2" => Trace::Purity,

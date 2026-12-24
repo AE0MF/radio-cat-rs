@@ -250,11 +250,19 @@ fn parse_config(spec: Option<&str>) -> Result<Setup, String> {
                 setup.config = setup.config.with_multi_symbol(Some(msd));
             }
             #[cfg(not(feature = "profile"))]
-            Some(("ap", "host")) => setup.ap = Some(ApConfig::HOST),
+            Some(("ap", "host")) => {
+                setup.ap = Some(ApConfig::HOST);
+                #[cfg(feature = "profile")]
+                {
+                    let host = cat_ft8::decode::hypothesis::Measure::HOST;
+                    setup.config = setup.config.with_ap_measure(host);
+                }
+            }
             #[cfg(feature = "profile")]
             Some((k, v)) if k.starts_with("ap") => {
-                match cat_ft8::decode::hypothesis::apply_setting(&mut setup.ap, k, v) {
-                    Ok(true) => {}
+                let mut m = setup.config.ap_measure;
+                match cat_ft8::decode::hypothesis::apply_setting(&mut setup.ap, &mut m, k, v) {
+                    Ok(true) => setup.config = setup.config.with_ap_measure(m),
                     Ok(false) => return Err(bad()),
                     Err(e) => return Err(format!("{kv}: {e}\n{USAGE}")),
                 }

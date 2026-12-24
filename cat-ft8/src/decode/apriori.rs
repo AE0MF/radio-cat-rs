@@ -50,9 +50,6 @@
 //!
 //! `no_std`, no heap: the hints are borrowed from the caller's storage.
 
-#[cfg(feature = "profile")]
-use super::hypothesis::Measure;
-use super::hypothesis::{SoftBits, Trace};
 use crate::message::{pack, NoHashes, MAXGRID4};
 
 /// The number of hypothesis kinds.
@@ -236,10 +233,6 @@ pub struct ApConfig {
     /// the soft bits, in soft distance, by more than this multiple of their
     /// mean magnitude (`None`: no check).
     pub full_rival: Option<f32>,
-    /// Measurement-only modes (the `profile` feature; UNSTABLE).
-    #[cfg(feature = "profile")]
-    #[doc(hidden)]
-    pub measure: Measure,
 }
 
 impl ApConfig {
@@ -293,8 +286,6 @@ impl ApConfig {
         top: 2,
         max_purity: 0.5,
         full_rival: Some(FULL_RIVAL_HOST),
-        #[cfg(feature = "profile")]
-        measure: Measure::HOST,
     };
 
     /// Kind `k`'s rule.
@@ -315,9 +306,9 @@ impl ApConfig {
     }
 
     /// A starting point for measurement: `limits` on candidates of rank
-    /// below `max_rank` (every kind), the first attempt's soft bits, the
-    /// distance over the bits not fixed, no agreement, purity, score or
-    /// rival test.
+    /// below `max_rank` (every kind), no agreement, purity, score or rival
+    /// test (with `Measure::START`, the first attempt's soft bits and the
+    /// distance over the bits not fixed).
     #[cfg(feature = "profile")]
     #[doc(hidden)]
     pub const fn new(max_rank: u16, limits: [u8; KINDS]) -> Self {
@@ -342,49 +333,7 @@ impl ApConfig {
             top: 2,
             max_purity: 2.0,
             full_rival: None,
-            measure: Measure {
-                soft: SoftBits::First,
-                total: false,
-                subtract: false,
-                trace: Trace::Rounds,
-            },
         }
-    }
-
-    /// The soft bits the hypotheses run on.
-    #[inline(always)]
-    pub(crate) fn soft(&self) -> SoftBits {
-        #[cfg(feature = "profile")]
-        return self.measure.soft;
-        #[cfg(not(feature = "profile"))]
-        SoftBits::Amplitude
-    }
-
-    /// What an a-priori decode's `rounds` reports.
-    #[inline(always)]
-    pub(crate) fn trace(&self) -> Trace {
-        #[cfg(feature = "profile")]
-        return self.measure.trace;
-        #[cfg(not(feature = "profile"))]
-        Trace::Rounds
-    }
-
-    /// Whether the distance tested is over all 174 bits.
-    #[inline(always)]
-    pub(crate) fn total(&self) -> bool {
-        #[cfg(feature = "profile")]
-        return self.measure.total;
-        #[cfg(not(feature = "profile"))]
-        true
-    }
-
-    /// Whether an a-priori decode is subtracted on its own evidence.
-    #[inline(always)]
-    pub(crate) fn subtract(&self) -> bool {
-        #[cfg(feature = "profile")]
-        return self.measure.subtract;
-        #[cfg(not(feature = "profile"))]
-        false
     }
 }
 
@@ -484,6 +433,5 @@ mod tests {
         assert_eq!(h.rule(Kind::Own).min_score, 3_700);
         assert_eq!((h.scale, h.max_purity, h.top, h.rounds), (3.0, 0.5, 2, 30));
         assert_eq!(h.full_rival, Some(FULL_RIVAL_HOST));
-        assert!(h.total() && !h.subtract());
     }
 }

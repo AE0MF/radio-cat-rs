@@ -390,8 +390,9 @@ pub fn parse_config(spec: &str) -> Result<Setup, String> {
                     .with_multi_symbol(Some(MultiSymbolConfig::new(score, t2)))
             }
             k if k.starts_with("ap") => {
-                match cat_ft8::decode::hypothesis::apply_setting(&mut s.ap, k, v) {
-                    Ok(true) => s.config,
+                let mut m = s.config.ap_measure;
+                match cat_ft8::decode::hypothesis::apply_setting(&mut s.ap, &mut m, k, v) {
+                    Ok(true) => s.config.with_ap_measure(m),
                     Ok(false) => return Err(format!("unknown setting {kv}")),
                     Err(e) => return Err(format!("{kv}: {e}")),
                 }
