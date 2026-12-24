@@ -18,6 +18,10 @@
 //! at 0.5 s + dt, as an FT8 transmission does, peaking at half full scale.
 //! Prints the message type, payload bits and channel symbols on stdout.
 //! (The `noisy_slot` example adds white noise at a given SNR.)
+//!
+//! `dt` must leave some of the transmission inside the slot. Exit status:
+//! 0 on success (and for `--help`), 2 for a usage error, 1 when the message
+//! does not encode or the file cannot be written.
 
 use std::fs::File;
 use std::io::BufWriter;
@@ -25,7 +29,7 @@ use std::process::ExitCode;
 
 use cat_ft8::message::NoHashes;
 use cat_ft8::waveform::{synthesize, Placement};
-use cat_ft8::{encode, wav, SAMPLE_RATE, SLOT_SAMPLES};
+use cat_ft8::{encode, wav, SAMPLE_RATE, SLOT_SAMPLES, WAVEFORM_SAMPLES};
 
 const USAGE: &str = "usage: cat-ft8-encode \"<message>\" [--freq HZ] [--dt S] --out FILE.wav";
 
@@ -36,7 +40,12 @@ struct Args {
     out: String,
 }
 
-fn parse() -> Result<Args, String> {
+enum Parsed {
+    Run(Args),
+    Help,
+}
+
+fn parse() -> Result<Parsed, String> {
     let mut it = std::env::args().skip(1);
     let mut a = Args {
         message: String::new(),
@@ -50,7 +59,7 @@ fn parse() -> Result<Args, String> {
             "--freq" => a.freq = val("--freq")?.parse().map_err(|e| format!("--freq: {e}"))?,
             "--dt" => a.dt = val("--dt")?.parse().map_err(|e| format!("--dt: {e}"))?,
             "--out" => a.out = val("--out")?,
-            "-h" | "--help" => return Err(USAGE.into()),
+            "-h" | "--help" => return Ok(Parsed::Help),
             s if s.starts_with("--") => return Err(format!("unknown option {s}\n{USAGE}")),
             s if a.message.is_empty() => a.message = s.to_string(),
             s => return Err(format!("unexpected argument {s}\n{USAGE}")),
@@ -59,7 +68,15 @@ fn parse() -> Result<Args, String> {
     if a.message.is_empty() || a.out.is_empty() {
         return Err(USAGE.into());
     }
-    Ok(a)
+    let placement = Placement::slot(a.freq, a.dt).map_err(|e| format!("--dt: {e}"))?;
+    let end = placement.start.saturating_add(WAVEFORM_SAMPLES as i64);
+    if placement.start >= SLOT_SAMPLES as i64 || end <= 0 {
+        return Err(format!(
+            "--dt {} puts the whole transmission outside the 15 s slot",
+            a.dt
+        ));
+    }
+    Ok(Parsed::Run(a))
 }
 
 fn run(a: &Args) -> Result<(), String> {
@@ -84,7 +101,18 @@ fn run(a: &Args) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
-    match parse().and_then(|a| run(&a)) {
+    let a = match parse() {
+        Ok(Parsed::Run(a)) => a,
+        Ok(Parsed::Help) => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    match run(&a) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");
