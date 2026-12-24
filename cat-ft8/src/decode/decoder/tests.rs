@@ -2754,28 +2754,16 @@ fn whole_message_loses_to_a_nearer_report_of_the_same_calls() {
             full_rival: None,
             ..ApConfig::HOST
         };
-        // Without the check the whole message is accepted: the confusion.
-        let f = whole_only(&llr, &unchecked).expect("RRR within the limit");
-        assert_eq!(
-            (f.kind, f.payload.bits(), f.distance),
-            (Kind::Full, rrr, 40)
-        );
+        // RRR is within the whole-message limit (44): the confusion.
+        // Without the rival check, `FULL_MARGIN` alone refuses it: the QSO
+        // search, run for the guard although only the whole-message kind is
+        // enabled, finds the sent message within the margin.
+        assert!(whole_only(&llr, &unchecked).is_none(), "{sent_text}");
         // The host settings refuse it: the sent message is the nearer rival.
         let (d_rrr, d_rival) = hypothesis::full_rival(&llr, rrr);
         assert!(d_rival < d_rrr, "{sent_text}: {d_rival} {d_rrr}");
         assert!(hypothesis::rival_within(&llr, rrr, 0.0));
         assert!(whole_only(&llr, &ApConfig::HOST).is_none(), "{sent_text}");
-        // A margin's trace: the margin in quarters of the mean magnitude.
-        #[cfg(feature = "profile")]
-        {
-            let traced = DecodeConfig::HOST.with_ap_measure(Measure {
-                trace: Trace::RivalMargin,
-                ..Measure::HOST
-            });
-            let m = hypothesis::mean_magnitude(&llr);
-            let t = whole_only_with(&llr, &unchecked, &traced).unwrap().rounds;
-            assert_eq!(t, ((d_rival - d_rrr) / m * 4.0 + 128.5) as u8);
-        }
     }
     // A clean RRR passes the check.
     let cw = crate::ldpc::encode(crate::crc::append_crc(&Payload::from_bits(rrr).unwrap()));
@@ -2844,6 +2832,20 @@ fn a_rival_margin_equal_to_delta_is_refused() {
         };
         whole_only(&llr, &ap).map(|f| f.payload.bits())
     };
+    // A margin's trace: the margin in quarters of the mean magnitude.
+    #[cfg(feature = "profile")]
+    {
+        let traced = DecodeConfig::HOST.with_ap_measure(Measure {
+            trace: Trace::RivalMargin,
+            ..Measure::HOST
+        });
+        let unchecked = ApConfig {
+            full_rival: None,
+            ..ApConfig::HOST
+        };
+        let t = whole_only_with(&llr, &unchecked, &traced).unwrap().rounds;
+        assert_eq!(t, ((r - d) * 4.0 + 128.5) as u8);
+    }
     for (delta, accepted) in [
         (0.0, true),
         (1.0, true),

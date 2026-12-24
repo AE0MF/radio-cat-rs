@@ -222,11 +222,13 @@ fn a_whole_message_needs_the_qso_search_to_agree() {
 }
 
 #[test]
-fn the_rival_check_refuses_a_whole_message_and_the_pair_kind_finds_the_report() {
-    // `K1ABC W9XYZ +05`: without the check the whole-message kind takes it
-    // for one of RRR, RR73 or 73 (a false decode); with it that whole
-    // message is refused, and the pair kind, tried after it, decodes the
-    // report that was sent.
+fn a_false_whole_message_is_refused_and_the_pair_kind_finds_the_report() {
+    // `K1ABC W9XYZ +05`: the whole-message kind's best is one of RRR, RR73
+    // or 73, within its limit (a false decode if accepted). The rival
+    // check refuses it, and so does `FULL_MARGIN` alone (no rival check):
+    // the QSO search, run for that guard although the QSO kind is not
+    // enabled, finds the report. Either way the pair kind, tried after it,
+    // decodes the report that was sent.
     let (s, sent) = report_slot();
     let (own, other) = calls();
     let pairs = [[own, other]];
@@ -241,14 +243,19 @@ fn the_rival_check_refuses_a_whole_message_and_the_pair_kind_finds_the_report() 
         full_rival: None,
         ..ApConfig::HOST
     };
-    let got = run(&s, Some((&h, &unchecked)));
-    assert_eq!(got.0.len(), 1);
-    assert_ne!(got.0[0].0, sent.bits());
-    assert_eq!(got.0[0].9, Some(Kind::Full));
-    let got = run(&s, Some((&h, &ApConfig::HOST)));
-    assert_eq!(got.0.len(), 1);
-    assert_eq!(got.0[0].0, sent.bits());
-    assert_eq!(got.0[0].9, Some(Kind::Pair));
+    for ap in [&unchecked, &ApConfig::HOST] {
+        let got = run(&s, Some((&h, ap)));
+        assert_eq!(got.0.len(), 1, "{ap:?}");
+        assert_eq!(got.0[0].0, sent.bits(), "{ap:?}");
+        assert_eq!(got.0[0].9, Some(Kind::Pair), "{ap:?}");
+    }
+    // The whole-message kind alone, unchecked: nothing.
+    let full_only = DecodeHints {
+        kinds: Kind::Full.bit(),
+        ..h
+    };
+    let got = run(&s, Some((&full_only, &unchecked)));
+    assert!(got.0.iter().all(|d| d.9.is_none()), "{:?}", got.0);
 }
 
 #[test]

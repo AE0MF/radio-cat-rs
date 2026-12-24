@@ -2161,7 +2161,52 @@ fn osd_accept(
 
 /// How much farther than a whole message the QSO search's own best
 /// codeword (another payload) may be for the whole message to be a decode.
+/// The QSO search runs for this guard whenever a whole message is within
+/// reach, even where [`Kind::Qso`] is not enabled or does not run on the
+/// candidate (its rank, score or agreement), so that a whole message is
+/// never accepted unguarded.
 const FULL_MARGIN: u32 = 4;
+
+/// One hypothesis's best admissible codeword: belief propagation on the
+/// soft bits with the fixed bits set to ±`level` (in `buf`), and OSD-1 if
+/// that gives no plain standard message that keeps them.
+#[allow(clippy::too_many_arguments)]
+fn hypothesis_best(
+    llr: &[f32; N],
+    h: &Hyp,
+    agree: f32,
+    level: f32,
+    config: &DecodeConfig,
+    rounds: u8,
+    work: &mut Work,
+    buf: &mut [f32; N],
+) -> Option<Found> {
+    let known = h.disagreements(llr);
+    h.apply(llr, level, buf);
+    if let Ok(d) = decode_soft(buf, config.rule, rounds, work.bp()) {
+        if h.keeps(d.payload.bits()) && hypothesis::plain_message(&d.payload) {
+            return Some(Found {
+                kind: h.kind,
+                payload: d.payload,
+                distance: u32::from(d.hard_errors),
+                known,
+                rounds: d.rounds,
+                agree,
+                bp: true,
+            });
+        }
+    }
+    let o = osd::order1(buf, work.osd());
+    hypothesis::admissible(o.a91, h).map(|p| Found {
+        kind: h.kind,
+        payload: p,
+        distance: o.distance,
+        known,
+        rounds: 0,
+        agree,
+        bp: false,
+    })
+}
 
 /// [`apriori_decode`] with no `seen`.
 const NOT_SEEN: Option<&mut fn(&Found)> = None;
@@ -2202,6 +2247,7 @@ fn apriori_decode<S: FnMut(&Found) + ?Sized>(
     // decode only if the QSO's own search (which also finds the reports a
     // whole message cannot hold) has nothing better (`FULL_MARGIN`).
     let mut qso_best: Option<Found> = None;
+    let mut qso_searched = false;
     for kind in Kind::TRIED {
         let r = ap.rule(kind);
         if !hints.enabled(kind) || rank >= usize::from(r.max_rank) || score < r.min_score {
@@ -2275,40 +2321,25 @@ fn apriori_decode<S: FnMut(&Found) + ?Sized>(
         }
         let mut buf = [0.0f32; N];
         for &(agree, h) in &hyps[..n] {
-            let known = h.disagreements(llr);
-            h.apply(llr, level, &mut buf);
-            let mut found = None;
-            if let Ok(d) = decode_soft(&buf, config.rule, ap.rounds, work.bp()) {
-                if h.keeps(d.payload.bits()) && hypothesis::plain_message(&d.payload) {
-                    found = Some(Found {
-                        kind,
-                        payload: d.payload,
-                        distance: u32::from(d.hard_errors),
-                        known,
-                        rounds: d.rounds,
-                        agree,
-                        bp: true,
-                    });
-                }
-            }
-            if found.is_none() {
-                let o = osd::order1(&buf, work.osd());
-                found = hypothesis::admissible(o.a91, &h).map(|p| Found {
-                    kind,
-                    payload: p,
-                    distance: o.distance,
-                    known,
-                    rounds: 0,
-                    agree,
-                    bp: false,
-                });
-            }
+            let found = hypothesis_best(llr, &h, agree, level, config, ap.rounds, work, &mut buf);
             if let Some(f) = found {
                 take(f, &mut best);
             }
         }
         if kind == Kind::Qso {
             qso_best = best;
+            qso_searched = n > 0;
+        }
+        // The guard on its own: a whole message within reach, and the QSO
+        // search did not run on this candidate (its kind not enabled, or
+        // its rank, score or agreement test failed). Its result is never a
+        // decode itself.
+        if kind == Kind::Full && best.is_some() && !qso_searched {
+            if let (Some(own), Some(other)) = (hints.own_call(), hints.other_call()) {
+                let h = Hyp::fields(Kind::Qso, own, Some(other));
+                let agree = h.agreement(llr);
+                qso_best = hypothesis_best(llr, &h, agree, level, config, ap.rounds, work, &mut buf);
+            }
         }
         if let (Kind::Full, Some(f), Some(q)) = (kind, best, qso_best) {
             if q.payload != f.payload && q.tested(total) <= f.tested(total) + FULL_MARGIN {
