@@ -680,12 +680,16 @@ fn multi_pass_slots() -> Vec<(Vec<f32>, usize, Vec<Payload>)> {
 /// slots, and the reports change; re-pinned when the host preset took
 /// order 2 and the multi-symbol attempt, 2026-11-11: the host setups
 /// decode one more message of the crowded slot whole and with its start
-/// missing, the small setup is unchanged).
+/// missing, the small setup is unchanged; re-pinned when the subtraction's
+/// drift estimate unwrapped the groups' errors and fell back to no drift
+/// on a poor fit: the same decodes in every slot, the residuals' bits
+/// differ, and one later-pass decode of the crowded slot in two setups
+/// moves by under 0.01 Hz and 0.01 dB).
 const MULTI_GOLDEN: [u64; 4] = [
-    0x124c_9ef1_f483_04ae,
-    0x4a29_5414_b397_263b,
-    0x2de4_fda9_a565_b58c,
-    0xcd54_0b3c_da94_34ea,
+    0xf188_0be8_9914_6b39,
+    0x6b43_d7a9_c601_0a7d,
+    0xa31f_52d7_c6ed_22e7,
+    0x69e4_0946_cfec_8fae,
 ];
 const MULTI_COUNTS: [[usize; 6]; 4] = [
     [8, 0, 8, 27, 26, 27],

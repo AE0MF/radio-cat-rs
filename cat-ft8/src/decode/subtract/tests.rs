@@ -514,9 +514,9 @@ fn deterministic_and_pinned() {
     assert_eq!(
         pins,
         [
-            0xaee5_ced2_9b40_3427,
+            0xcfe9_1f33_6033_956d,
             0x8b52_1897_b57e_67fa,
-            0xbaca_d495_bda7_b030
+            0x9853_3688_6bf8_8fdf
         ],
         "{pins:x?}"
     );
@@ -758,7 +758,9 @@ fn held_and_rerun_references_give_identical_results() {
 /// the reference was held between the fit and the subtraction (one run of
 /// the reference per step), and re-pinned when the reference's sine and
 /// cosine became a polynomial and the fit's sums lane-split (those change
-/// the arithmetic, not the paths): segments beyond `FUSED_SEGMENT` (4 080,
+/// the arithmetic, not the paths), and again when the drift estimate
+/// unwrapped the groups' errors and fell back to no drift on a poor fit
+/// (the drift-on hashes only): segments beyond `FUSED_SEGMENT` (4 080,
 /// 7 680, the whole waveform), the host's 3 840, a skip that delays the
 /// first estimate, a cut, drift on and off, a start inside the slot and
 /// one before it. The held and the rerun paths must both still give these.
@@ -775,7 +777,7 @@ fn anchored_to_the_unheld_subtraction() {
             true,
             0,
             SLOT_SAMPLES,
-            0x40ab_3e06_7e05_d26cu64,
+            0xc498_850f_3841_9e0eu64,
         ),
         (
             1_234.5,
@@ -784,7 +786,7 @@ fn anchored_to_the_unheld_subtraction() {
             true,
             0,
             SLOT_SAMPLES,
-            0x914e_c5f6_5a31_b48a,
+            0x24e2_26be_9142_a923,
         ),
         (
             1_234.5,
@@ -802,7 +804,7 @@ fn anchored_to_the_unheld_subtraction() {
             true,
             0,
             SLOT_SAMPLES,
-            0xbaca_d495_bda7_b030,
+            0x9853_3688_6bf8_8fdf,
         ),
         (
             1_234.5,
@@ -820,7 +822,7 @@ fn anchored_to_the_unheld_subtraction() {
             true,
             0,
             SLOT_SAMPLES,
-            0xc7c3_fdda_3711_c2d0,
+            0x194f_3fd4_1b23_ce1e,
         ),
         (
             1_234.5,
@@ -875,7 +877,7 @@ fn anchored_to_the_unheld_subtraction() {
             true,
             0,
             SLOT_SAMPLES,
-            0xbe40_6b0d_9d99_d9f2,
+            0xe77b_d9af_3555_1c09,
         ),
         (
             1_234.5,
@@ -884,7 +886,7 @@ fn anchored_to_the_unheld_subtraction() {
             true,
             0,
             SLOT_SAMPLES,
-            0x7817_167e_4738_3fd4,
+            0xdffa_d020_57bd_9756,
         ),
         (
             1_234.5,
@@ -902,7 +904,7 @@ fn anchored_to_the_unheld_subtraction() {
             true,
             0,
             SLOT_SAMPLES,
-            0x1cf9_6201_a08c_6a15,
+            0x775b_8cf5_0b0c_d22d,
         ),
         (
             1_234.5,
@@ -920,7 +922,7 @@ fn anchored_to_the_unheld_subtraction() {
             true,
             0,
             SLOT_SAMPLES,
-            0x7477_f100_ac5e_2c9c,
+            0x245d_ebf5_9ba3_84b6,
         ),
         (
             1_234.5,
@@ -938,7 +940,7 @@ fn anchored_to_the_unheld_subtraction() {
             true,
             30_000,
             SLOT_SAMPLES,
-            0x00bc_1d92_fd50_e164,
+            0x02a0_2125_153d_cf5e,
         ),
         (
             1_234.5,
@@ -949,7 +951,7 @@ fn anchored_to_the_unheld_subtraction() {
             90_000,
             0x5ceb_e21a_4d68_f799,
         ),
-        (1_234.5, -1.2, 1920, true, 0, 90_000, 0xc80e_9649_19bd_84f9),
+        (1_234.5, -1.2, 1920, true, 0, 90_000, 0x2589_c52e_8a51_3e51),
         (
             1_234.5,
             -1.2,
@@ -957,7 +959,7 @@ fn anchored_to_the_unheld_subtraction() {
             true,
             30_000,
             90_000,
-            0x2c9b_7bf1_db3c_e48c,
+            0x53ba_030c_0d35_31a6,
         ),
         (
             1_234.5,
@@ -966,7 +968,7 @@ fn anchored_to_the_unheld_subtraction() {
             true,
             30_000,
             90_000,
-            0x3e70_3a97_6bf1_a1da,
+            0xeea6_2279_879f_c4ac,
         ),
     ] {
         let d = decode_near(f, dt);
@@ -1953,6 +1955,112 @@ fn step_phase_is_the_64_bit_quotient() {
         for e in -(T as i32)..=T as i32 {
             let r = (m * e).rem_euclid(T as i32) as u64;
             assert_eq!(step_phase(m, e), ((r << 32) / T as u64) as u32, "{m} {e}");
+        }
+    }
+}
+
+/// Adds [`MESSAGE`]'s waveform with tone 0 at `base_hz` at its middle and
+/// a linear drift of `drift` Hz/s (zero at the middle), first sample at
+/// slot sample `start`, peak amplitude `amp`. A second generator, in
+/// `f64` from the published definition (the Gaussian-smoothed frequency
+/// pulse with BT = 2, the first and last tones extended, raised-cosine
+/// ramps over T/8, phase accumulated sample by sample), since the crate's
+/// own makes no drift.
+fn add_drifting(out: &mut [f32], base_hz: f64, drift: f64, start: i64, amp: f64) {
+    use core::f64::consts::{LN_2, PI};
+    let tones = symbols_of(MESSAGE);
+    let ns = T as f64;
+    let k = PI * libm::sqrt(2.0 / LN_2);
+    let pulse = |x: f64| {
+        if x <= 0.0 || x >= 3.0 * ns {
+            return 0.0;
+        }
+        let t = (x - 1.5 * ns) / ns;
+        0.5 * (libm::erf(k * 2.0 * (t + 0.5)) - libm::erf(k * 2.0 * (t - 0.5)))
+    };
+    let deviation = |tau: f64| {
+        let sym = libm::floor(tau / ns) as i64;
+        let mut d = 0.0;
+        for m in sym - 1..=sym + 1 {
+            let b = f64::from(tones[m.clamp(0, SYMBOL_COUNT as i64 - 1) as usize]);
+            d += b * pulse(tau - (m - 1) as f64 * ns);
+        }
+        d
+    };
+    let ramp = (T / 8) as f64;
+    let fs = f64::from(crate::SAMPLE_RATE);
+    let middle = WAVEFORM_SAMPLES as f64 / 2.0;
+    let mut phase = 0.0f64;
+    for i in 0..WAVEFORM_SAMPLES {
+        let tau = i as f64;
+        let r = tau.min((WAVEFORM_SAMPLES - 1) as f64 - tau);
+        let env = if r >= ramp {
+            1.0
+        } else {
+            0.5 * (1.0 - libm::cos(PI * r / ramp))
+        };
+        if let Some(x) = usize::try_from(start + i as i64)
+            .ok()
+            .and_then(|n| out.get_mut(n))
+        {
+            *x += (amp * env * libm::sin(phase)) as f32;
+        }
+        let f = base_hz
+            + drift * (tau - middle) / fs
+            + f64::from(crate::TONE_SPACING_HZ) * deviation(tau);
+        phase += 2.0 * PI * f / fs;
+    }
+}
+
+#[test]
+fn drift_beyond_a_wrap_of_the_groups_phase_is_followed() {
+    // At 1 Hz/s the groups 2.08 s apart differ by 2.08 Hz and the outer
+    // ones are ±5.2 Hz from the middle, past the ±3.125 Hz one symbol's
+    // phase can tell: their errors must be unwrapped before the line is
+    // fitted. Noiseless, then at +10 dB in white noise.
+    let (freq, dt) = (1_500.0f32, 0.2f32);
+    let start = Placement::slot(freq, dt).unwrap().start;
+    for drift in [0.5f32, 0.7, 1.0, 1.5, -0.7, -1.5] {
+        for noisy in [false, true] {
+            let amp = if noisy { amplitude_for(10.0) } else { 0.1 };
+            let mut clean = empty_slot();
+            add_drifting(
+                &mut clean,
+                f64::from(freq),
+                f64::from(drift),
+                start,
+                f64::from(amp),
+            );
+            let mut audio = clean.clone();
+            if noisy {
+                add_noise(&mut audio, crate::decode::testutil::NOISE_RMS, 11);
+            }
+            let other: Vec<f32> = audio.iter().zip(&clean).map(|(a, c)| a - c).collect();
+            let r = sub(
+                &mut audio,
+                &decode_near(freq, dt),
+                0,
+                &SubtractConfig::DEFAULT,
+            )
+            .unwrap();
+            let err: Vec<f32> = audio.iter().zip(&other).map(|(a, o)| a - o).collect();
+            let left = db(energy(&err), energy(&clean));
+            // The symbols' correlations, taken at the decode's frequency,
+            // weaken and pull towards it as the drift moves the signal away
+            // (measured: 1.7 % low at 1 Hz/s and 4.5 % at 1.5 Hz/s).
+            let tol = 0.06 * drift.abs() + if noisy { 0.03 } else { 0.01 };
+            assert!(
+                (r.drift_hz_per_s - drift).abs() < tol,
+                "{drift} {noisy}: {r:?}"
+            );
+            assert!((r.freq_hz - freq).abs() < 0.1, "{drift} {noisy}: {r:?}");
+            // Measured −29 to −46 dB; before the unwrapping, from 0.7 Hz/s
+            // on, about −4 dB or less.
+            let want = -25.0;
+            assert!(left < want, "{drift} {noisy}: {left:.1} dB {r:?}");
+            if !noisy {
+                assert!(f64::from(r.residue_db().unwrap()) < want, "{drift}: {r:?}");
+            }
         }
     }
 }
