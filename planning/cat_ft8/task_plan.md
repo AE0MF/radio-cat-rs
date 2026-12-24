@@ -972,7 +972,7 @@ builds, plus deterministic counts), with these additions:
    amplitude parameter.
 2. **Fading and drift**: a fading/drift set is added to the bench in S2
    (amplitude fading at stated rates, slow frequency drift, starts
-   between samples). It is measured in S2 only; in S3 it is gated on
+   between samples). It is measured in S2 only; in S3 it is judged on
    false decodes and duplicates, not on no-loss.
 3. **Cost**: one total budget per slot, not one per pass. A single pass
    keeps ADR 0024's mean of ≤ 100 ms per crowded slot. Multi-pass: the
@@ -1325,14 +1325,14 @@ together. Since 81db219 the decoder's subtractions use the spectrogram's
 idle buffer, `decode_passes*` take the `CandidateScratch` alone, and
 `subtract` takes any byte buffer: there is no combined type.
 
-### Proposal for a gated round: `i16` residual
+### Proposal for an acceptance round: `i16` residual
 
 Measured in O3 (findings): the multi-pass residual held as 16-bit samples
 halves the caller's 720 000 B; no measurable decode change on the run
 sets or the 800 WAV slots. Changes results and the residual's type, so
 it needs its own plan and acceptance round.
 A proposed gate for it is in findings.md, "Proposed: `i16` residual,
-gated" (O10; proposed, not yet run).
+acceptance round" (O10; proposed, not yet run).
 
 ## O3: CPU and memory per decoded signal (2026-10-29)
 
@@ -1354,7 +1354,7 @@ rejected attempts recorded with numbers.
    buffers idle between passes (no `SubtractScratch` in the decoder).
 3. Changes that would alter results (a narrower residual, fewer
    spectrogram rebuilds, frequency-domain subtraction) are prototyped
-   only (not committed) and written up as proposals for a separate gated
+   only (not committed) and written up as proposals for a separate acceptance
    round.
 
 Done 2026-10-29 (findings, "CPU and memory per decoded signal (O3)"):
@@ -1363,7 +1363,7 @@ reference in the spectrogram's idle buffer; `subtract` takes any byte
 buffer; `PassesScratch` and `SubtractScratch` removed). Rejected with
 numbers: belief propagation over the 522 edges (x86-64 −14% BP, A76
 +2.3%), a shared cosine/sine decode (slower on both), two other forms of
-the hold's write loop. Proposal for a gated round: an `i16` residual
+the hold's write loop. Proposal for an acceptance round: an `i16` residual
 (720 000 → 360 000 B per stream; no measurable decode change in the
 prototype).
 
@@ -1410,7 +1410,7 @@ judged ≤ 2% each.
 
 ## O5: CPU per decoded signal, fifth round (2026-10-30)
 
-The last bit-identical round (identical to 46fdf4d) before the gated,
+The last bit-identical round (identical to 46fdf4d) before the measured,
 result-changing rounds; from the open items at the end of round O4, listed
 below. A76 decision rule as before.
 
@@ -1425,7 +1425,7 @@ below. A76 decision rule as before.
    ramps; the waveform-length and generator-start assumptions stated.
 5. Docs (ADR 0024 flash figures, the O4 notes' wording).
 6. Cortex-M33 evidence for 657543e (static instruction counts).
-7. Out of tree, for the gated rounds: cost and decodes per pass,
+7. Out of tree, for the acceptance rounds: cost and decodes per pass,
    distance of later-pass decodes from the previous pass's, and how
    often the time search repeats.
 
@@ -1448,11 +1448,11 @@ before (a region of 45% / 16% of the band); the time search repeats in
 
 From the open items at the end of round O5 (1. the fit's sums and
 correction in locals; 2. a sine table padded by its end point; 3. doc
-fixes; 4. out of tree, for the gated rounds: a frequency gate on the
+fixes; 4. out of tree, for the acceptance rounds: a frequency gate on the
 later passes and a pass-3 trigger); bit-identical to 3f16549. Done (findings, "sixth
 round"): 1d028a1 (fit sums in locals: time unchanged on A76/x86-64,
 kept for the Cortex-M33), padded sine table rejected (A76 +2.7%
-subtraction), 73ebf5d (docs). Gated-round measurements: the later-pass
+subtraction), 73ebf5d (docs). Acceptance-round measurements: the later-pass
 cap is the lever (50 → 20: −10.4% A76 for 3 lost of 42 433); the
 frequency gate saves nothing as specified; pass-3 trigger k = 2 adds
 −4.6 ms for 27 lost.
@@ -1464,11 +1464,11 @@ a doc and a comment fix; a pin for the report's projection; out of
 tree, the later-pass cap); bit-identical to c472100. Done (findings,
 "seventh round"): release profiles measured (none wins by 2% on the A76;
 defaults kept), 5704d32 (doc and comment), a437134 (projection pin),
-notes corrected. Out of tree for the gated round: later-pass decodes'
+notes corrected. Out of tree for the acceptance round: later-pass decodes'
 ranks by load, the S3 sweep reconciled with O6 (d), fixed caps and the
 proportional rule on three blocks. Recommended: later-pass cap 25.
 
-## O8: later-pass cap 50 → 25, gated (2026-10-30)
+## O8: later-pass cap 50 → 25, acceptance round (2026-10-30)
 
 The first result-changing round since S3. One code commit:
 `HOST.later_candidates` 50 → 25, its doc (the measured cost: the loss
@@ -1532,10 +1532,10 @@ kind (a), 1 knock-on), no false decode or gain, pass 1 identical; but
 the ceiling run's `fading` loss rate is 5 of 12 168, above O7's 9 of
 35 888. 0f0341c stays unmerged; `HOST` keeps 50.
 
-## O9: vector sine and cosine in the subtraction (2026-10-30, gated)
+## O9: vector sine and cosine in the subtraction (2026-10-30, acceptance round)
 
 A result-changing CPU round, developed on the local branch `o9-vsin`
-(not `feat/cat-ft8`) and gated later. The A76 profile at O6 puts 53.7%
+(not `feat/cat-ft8`) and put to an acceptance round later. The A76 profile at O6 puts 53.7%
 of a three-pass slot in the subtraction, the fit loop and the time
 search bound by two table-interpolated sine lookups per sample, which
 the vector units cannot gather (the padded-table attempt of O6 lost to
@@ -1621,8 +1621,8 @@ the S5 coefficient's provenance, wrapping); findings corrections (BP the
 largest single stage; 1f7d398's message reads the mutation backwards;
 long lines).
 
-**C. Plan only:** a proposed gated `i16` residual round (findings,
-"Proposed: `i16` residual, gated"), not run.
+**C. Plan only:** a proposed `i16` residual acceptance round (findings,
+"Proposed: `i16` residual, acceptance round"), not run.
 
 Status (findings, "tenth round"): 4089b5b (FFT), e641a61, 5cb0e43,
 7f89879. A76 three-pass slot 151.1 → 142.0 ms (−6.0%), one pass −9.3%,
@@ -1807,7 +1807,7 @@ stage the time search 18.2 ms, removal 16.9, reference 13.3
 several four-lane chains in the reference and the time-search
 products; the removal's ramp index as an exact `f32` per lane; the
 fit's sums kept in registers. Stop rule and a placement-noise
-allowance for gates recorded. Not implemented.
+tolerance for gates recorded. Not implemented.
 
 ## O13: the subtraction, bit-identical round (2026-10-31)
 
@@ -1845,7 +1845,7 @@ branch head before it:
   changed code (`subtract` for 1–3, `belief_propagation` for 4). Their
   gain G is the parent's summed stage means less the candidate's, ms.
   The bar B is 2% of the parent's three-pass slot mean.
-- The allowance A is the larger of 1.0 ms and the largest move of an
+- The tolerance A is the larger of 1.0 ms and the largest move of an
   untouched stage in the same A/B.
 - **Keep** if G ≥ B + A, or the Cortex-M33 one-pass slot's emulated
   instructions fall by ≥ 3% (the small image; for 4 also the host
@@ -1960,7 +1960,7 @@ fixed before any new measurement.
    median of the same-code builds; the round described as "decodes,
    records, residuals and encoder identical; one profile metadata field
    changes"; the circular non-regression clause and its replacement;
-   the second-pair rule's leniency (it ignores the allowance); that
+   the second-pair rule's leniency (it ignores the tolerance); that
    candidate 4 was entered again under a rule changed in advance.
 
 Checks: as in O13 (local CI with MSRV 1.75 and `check.sh --stack`,
@@ -1980,7 +1980,7 @@ function by function in the disassembly, addresses and names aside),
 not the parent's measurement alone. A sequential gate otherwise hands
 each candidate its parent's placement: a stage that one commit's
 layout slowed becomes a free gain for the next commit that changes it.
-The allowance for untouched stages (the larger of 1.0 ms and the
+The tolerance for untouched stages (the larger of 1.0 ms and the
 largest untouched move) stays.
 
 ### O13b result
@@ -2010,7 +2010,7 @@ come from the published literature.
 **Sets: already-used blocks only.** `crowded`, `wide`, `fading` on
 `main`, `cap1` and `cap2`; `sweep`, `edges` and `empty` on `main`;
 `host`, `host,passes=1` and `small`. No unused block is touched: they
-are kept for the gated round.
+are kept for the acceptance round.
 
 **What is measured, per pass, per set and by SNR (the ≤ −17 dB band
 separately):**
@@ -2069,10 +2069,10 @@ separately):**
    report says which order, which passes and which candidates (all
    failures, or only those above a sync or soft-bit score) would beat
    the third pass and by how much, with the false-decode rate at each
-   point. It recommends whether to open the gated round; it does not
+   point. It recommends whether to open the acceptance round; it does not
    change a default.
 
-**What the later gated round would need** (written before it runs):
+**What the later acceptance round would need** (written before it runs):
 - its criteria fixed in advance: the order, the candidates it runs on,
   the distance threshold and plausibility test, the gain bar (new
   decodes per slot on crowded, wide and fading, and in the ≤ −17 dB
@@ -2203,7 +2203,7 @@ Verdicts:
 - **neither:** otherwise.
 For `small`: new decodes per slot per extra A76 ms and per 10⁷ emulated
 M33 instructions, beside its mean 0.64 ms per decode. **Promising**
-(the later gated round's criteria are then drafted, not run): a
+(the later acceptance round's criteria are then drafted, not run): a
 supplement or replace verdict. What this cannot measure, and the
 verdict does not claim: the knock-on effect of subtracting OSD decodes
 on later passes, and any block not used before.
@@ -2241,7 +2241,7 @@ candidates.
 
 ## OSD-1 false-decode calibration (fixed before running, 2026-10-31; done)
 
-Part of the preparation for the gated round below (the decoder's OSD-1,
+Part of the preparation for the acceptance round below (the decoder's OSD-1,
 e7e7f48; the bench command `osdcal`, same commit).
 
 On branch `osd1`. The sizing round's false-decode rate rests on a
@@ -2284,9 +2284,9 @@ distribution (dH ≤ 24 and 25–30); and every count by slot kind.
   crowded slot (host 14.5 over three passes, `small` 10.1; the sizing's
   pooled crowded/wide/fading figures).
 - **T is the largest of 22, 23, 24 with R_T ≤ R0.** If none qualifies,
-  the largest T from 16 to 21 with R_T ≤ R0 is reported, and the gated
+  the largest T from 16 to 21 with R_T ≤ R0 is reported, and the acceptance
   round uses it; if none from 16 up qualifies, OSD-1 does not go to the
-  gated round for that configuration.
+  acceptance round for that configuration.
 - Reported beside it, not deciding: the point rate n × F_T / C; the
   factor estimate with π_T from the type histogram (n × q_T × 2⁻¹⁴ ×
   π_T, q_T the share of runs with a non-zero codeword at dH ≤ T, π_T the
@@ -2320,14 +2320,14 @@ the findings additions, and the gate below revised (host only). With the
 option off, records and the 800 WAV slots must stay identical to
 511bf32's. Done: findings, "OSD-1 follow-ups".
 
-## OSD-1 on the best candidates: gated round (run once on gosd1: FAIL as written)
+## OSD-1 on the best candidates: acceptance round (run once on gosd1: FAIL as written)
 
 Revised from the sizing's draft after the lean implementation (findings,
 "Lean OSD-1 in the library"), the counted calibration and the
 follow-ups (findings, "OSD-1 follow-ups"). This commit names the blocks
 and pins every tool; the round is run once, as written, after it.
 
-**Result (2026-11-01, findings "OSD-1 gated round on `gosd1`").** Run
+**Result (2026-11-01, findings "OSD-1 acceptance round on `gosd1`").** Run
 once as written. Every numeric criterion passes (pooled gain 0.0620 per
 slot, 0.0210 at or below −17 dB; 0 new false decodes; 0 losses; 0
 unexplained; WAV 12 of 12 added decodes in the reference; R 6.29 ms
@@ -2338,12 +2338,12 @@ and sweep (its two-sided shift check; the 50% point moved 0.052 dB
 lower, an improvement). Applied mechanically: **FAIL**. Nothing merges;
 no retune, no second block; the reading of those two checks is the
 maintainer's decision. (Forward pointer, added later: the maintainer's recorded decision
-of 2026-11-01 allows one second gated round on a fresh block; see
-"OSD-1 on the best candidates: second gated round" below.)
+of 2026-11-01 allows one second acceptance round on a fresh block; see
+"OSD-1 on the best candidates: second acceptance round" below.)
 The criteria are fixed in the commit that names the block, before any
 record of it exists, and applied mechanically: if any fails, nothing
 merges; no retune and no second block. (Forward pointer, added later: superseded for one
-round by the maintainer's recorded decision; see the second gated round
+round by the maintainer's recorded decision; see the second acceptance round
 below.)
 
 **Status of the evidence.** The sizing's "supplement" verdict is
@@ -2380,11 +2380,11 @@ option off, every decode output identical to the base (shown at
 and count its runs per slot (`"osd_runs"`);
 `compare` splits the new run's gains and false decodes by origin.
 
-**Classifier** (out of tree, new files beside the old ones, which are
-unchanged): **`classify_osd_v2.py`, sha256
+**Classifier** (out of tree, a new version beside the old ones, which are
+unchanged): **the third classifier version, sha256
 `223de7e844830c7628a2b099a9830a8861fa64cb51baaadf4846dd0cf8740d63`**
-(from `classify_osd.py`, sha256 `cce1e9d0…`, itself from `classify.py`,
-sha256 `d1e131a0…`); its tests `classify_osd_v2_test.py`, sha256
+(from the second, sha256 `cce1e9d0…`, itself from the first,
+sha256 `d1e131a0…`); its tests, sha256
 `1d633b86f8740e98b98a36c7df3630a9a87a42273a7a9481ba0077eafd8924b0`
 (the old cases plus OSD-1's; all pass). v2 widens (s): pass p's search
 differing **or** the decodes of some earlier pass differing (payload,
@@ -2415,20 +2415,20 @@ it). The pooled gate slots are `gosd1`'s `crowded` (600), `wide` (800)
 and `fading` (600): 2 000 slots.
 
 **Run (once; the scripts are pinned by sha256 and live out of tree):**
-- x86-64 `gate_x86.sh` (`3fb01f4946b59691f43f8a3386ca82742d8181a8b30c33822cec002c92a40213`):
+- x86-64 script (`3fb01f4946b59691f43f8a3386ca82742d8181a8b30c33822cec002c92a40213`):
   `paired_bench run host` and `run host,osd=10:21` on `crowded,wide,fading,sweep,edges gosd1` and on
   `empty gosd1e01…20`; `compare OFF ON --partial`; `gains OFF ON crowded,wide,fading` (pooled bars) and
-  `gains OFF ON sweep,edges,empty`; `classify_osd_v2.py OFF ON`; `gate_counts.py ON`
+  `gains OFF ON sweep,edges,empty`; the classifier on OFF and ON; the counting script on ON
   (`db32c83111e99c51e416c4c002472c08fd71524e20e4e68a5f2084241a5c5aa7`: OSD-1 runs per slot, marked
   decodes by pass); the 800 WAV slots with `cat-ft8-decode --config host` (OFF), `--config
-  host,osd=10:21` (ON) and the base binary (2980198's) `--config host`; `match_wav.py OFF ON REF`. The
+  host,osd=10:21` (ON) and the base binary (2980198's) `--config host`; the matcher (below) on OFF, ON and REF. The
   binaries are built from this commit (`git archive`, one source path).
-- A76 `gate_pi.sh` (`1a571556776418f6eea7c46f345b78519757f47fa737e39f5e8c7c5487652450`): the aligned
-  build of this commit (`pipush-al.sh`, `ebdf59f0…`); one run each, alone on core 3, the throttle sampled
-  once a second (`pitime.sh`, `fc30de74…`; `livebits.py`, `b49c7761…`): `slotcost host host,osd=10:21
+- A76 script (`1a571556776418f6eea7c46f345b78519757f47fa737e39f5e8c7c5487652450`): the aligned
+  build of this commit (build-and-copy script `ebdf59f0…`); one run each, alone on core 3, the throttle sampled
+  once a second (timing script `fc30de74…`; throttle sampler `b49c7761…`): `slotcost host host,osd=10:21
   200 5 gosd1`, then `osdpath host 10:21 200 21 gosd1`.
-- M33 `gate_m33.sh` (`0379884bab447a8b0d2a5c7d3af04a0629d6d9a50cb6f772d9678744a648ea90`): the manifest
-  checked, the decoder-path images built from this commit with `cargo +1.93.0`, emulated, `m33sum.py`.
+- M33 script (`0379884bab447a8b0d2a5c7d3af04a0629d6d9a50cb6f772d9678744a648ea90`): the manifest
+  checked, the decoder-path images built from this commit with `cargo +1.93.0`, emulated, summed by the summary script.
 - Embedded images: `check.sh --stack` at this commit.
 
 **Criteria, OSD on against OSD off, same commit, same run (host):**
@@ -2460,7 +2460,7 @@ and `fading` (600): 2 000 slots.
   loss included) **fails**; with 10–19 gains one loss passes; an
   unexplained message (lost, gained or pass-moved, not classed as an
   OSD decode, a knock-on, or an existing class) fails on its own.
-  Every such message is classified by `classify_osd_v2.py` (above).
+  Every such message is classified by the third classifier version (above).
   **G and L per set are read from the `gains` per-set lines** (`gains
   OFF ON crowded,wide,fading` and `gains OFF ON sweep,edges,empty`), the
   `compare` gates from `compare --partial`.
@@ -2471,12 +2471,12 @@ and `fading` (600): 2 000 slots.
   base had, and every added decode is in the reference decoder's
   output. **Reference, pinned:** WSJT-X 3.0.0-rc1's `jt9` (sha256
   `2a70c26b7ecab80ed94f925b9cbb5c206b8687e300b642f9b125eb358dfd85e3`), run once before this commit by
-  `ref_run.sh` (`b05b106af4efdbf4941940302352c5d78f7495324f2064e1fd1a9d2b753823f7`) as `jt9 -8 -d 3 -L
+  a reference-run script (`b05b106af4efdbf4941940302352c5d78f7495324f2064e1fd1a9d2b753823f7`) as `jt9 -8 -d 3 -L
   100 -H 3100 WAV` (FT8, the deepest depth, the host band) on the 800 slots (their WAVs' combined sha256
   `3cb4521f…`); its 800 outputs' combined sha256
   `c9cba30ecc7abedd5eaa36f99d26f5f5845a981235e3bec215d50f484eb81856` (11 262 decode lines, 19 of them
-  a-priori-flagged). No option-on WAV output existed then. **The matcher** is `match_wav.py`
-  (`2e8759fcc79b7eb224df5ad350d87f7d7ceac4e6b6ad51d09d9dd208cff830ef`; tests `match_wav_test.py`,
+  a-priori-flagged). No option-on WAV output existed then. **The matcher** is an out-of-tree script
+  (`2e8759fcc79b7eb224df5ad350d87f7d7ceac4e6b6ad51d09d9dd208cff830ef`; its tests
   `2fb85fc9…`, all pass), whose docstring is the rule: reference lines `HHMMSS SNR DT FREQ ~ MESSAGE
   [FLAG]`, DT in seconds relative to the nominal 0.5 s start (our `dt`'s origin), FREQ integer Hz of
   tone 0 (our `freq`); a line whose last token is `a<digits>` (a-priori) or `?` is not a reference
@@ -2572,9 +2572,9 @@ and `fading` (600): 2 000 slots.
 - Checks as in O13b (local CI with MSRV 1.75, thumbv7em, records on
   x86-64 and the A76, the encoder, the Pi release suite).
 
-## OSD-1 on the best candidates: second gated round (run once on hosd2: PASS)
+## OSD-1 on the best candidates: second acceptance round (run once on hosd2: PASS)
 
-**Result (2026-11-01, findings "Second OSD-1 gated round on `hosd2`").**
+**Result (2026-11-01, findings "Second OSD-1 acceptance round on `hosd2`").**
 Run once as written. Every criterion passes: pooled gain 0.0645 new
 decodes per slot (bar 0.026), 0.0190 at or below −17 dB (0.010); 0 new
 false decodes (pooled with gosd1: 0); 0 losses; 0 unexplained; `compare
@@ -2591,19 +2591,19 @@ was checked absent first from the repository's history (every branch,
 `git log --all -S`) and from every file of the local cache and the
 result tree (a recursive text search and a file-name search: none).
 `CODE` = **`689a361696ddb23d16103ca9921cdc0b0132603c`** (the code
-commit; this branch's code is unchanged since). `gate2.env` sha256
+commit; this branch's code is unchanged since). The run's settings file, sha256
 `0d5c019deb99776f36c5eb1f3384e33fda43e8b15be2e1d74cf296d1d40843f1`;
-`env.sha256` `a30d1bd292a5ee21609bc695b50008ecd8c6c9ed058313f5d82aa5aaae0bdef1`;
-`bin.sha256` `64712f372faed85b6d89a10ec5cb24f5de9eaf240d48403cf6707919d6e8b4eb`;
-binaries (built by `build.sh` from `CODE`): `pb-gate2`
+its manifest `a30d1bd292a5ee21609bc695b50008ecd8c6c9ed058313f5d82aa5aaae0bdef1`;
+the binaries' manifest `64712f372faed85b6d89a10ec5cb24f5de9eaf240d48403cf6707919d6e8b4eb`;
+binaries (built by the build script from `CODE`): `pb-gate2`
 `07ab5217db4ea2b0bad3326d0b5a5ecfe9a29288f97647bb1a8d3689d529ade0`,
 `dec-gate2` `5400c744e70356b5b751218aad74298969b6fbb0a1f06a95abe8aad0b8236f30`,
 `dec-base` `88281a8450c14317a8563944e670a92d5cd896a658435f9f95d67046f1436b30`.
 The scripts and inputs are as pinned below; each is run once after this
 commit.
 
-**Why a second round.** The first gated round, run once on `gosd1` as
-written at 7408489, **failed** (findings, "OSD-1 gated round on
+**Why a second round.** The first acceptance round, run once on `gosd1` as
+written at 7408489, **failed** (findings, "OSD-1 acceptance round on
 `gosd1`"), and that result stands. Every criterion the plan states as a
 number passed: pooled gain 0.0620 new decodes per slot (bar 0.026),
 0.0210 at or below −17 dB (bar 0.010); 0 new false decodes; 0 losses;
@@ -2623,11 +2623,11 @@ set verdicts, both from checks that do not measure what the round asked:
 
 **A second block: the maintainer's decision (recorded).** The plan at
 7408489 said "no retune and no second block". On 2026-11-01 the maintainer,
-asked directly whether that line may be superseded for one second gated
+asked directly whether that line may be superseded for one second acceptance
 round on a fresh block, chose **"Allow one retry"**, with the condition
 that **if this round fails, the OSD code is deleted**. This draft
 supersedes that line for this one round only, on that decision; the
-precedent is O8b, the later-pass cap re-gated on a new block after its
+precedent is O8b, the later-pass cap's acceptance round rerun on a new block after its
 first block's verdict stood (findings, "Later-pass cap 50 → 25,
 re-gate on a new block (O8b, 2026-10-30)"). The `gosd1` FAIL stays
 recorded as it is.
@@ -2662,48 +2662,48 @@ A76 commands and the R definition, the scripts' steps — except:
    every local file first (not `gosd1`, `gosd1e01`–`gosd1e20` or any
    block in the repository's or the cache's records).
 3. The gate scripts, new files beside the first round's, pinned by
-   sha256 now. Every script sources `common.sh`
+   sha256 now. Every script sources a shared prelude
    (`037e070d9e1f1eef4974515303f8da065ad8b01a11fb9d26b13a6b84560bab7d`),
    which logs the calling script's sha256 and the manifests' (inputs,
-   env, binaries, itself), checks `gate2.env` against `env.sha256`,
+   env, binaries, itself), checks the settings file against its manifest,
    refuses unless its `CODE` is a full 40-character sha naming a commit
-   of the repository, checks `inputs.sha256`
+   of the repository, checks the inputs manifest
    (`8bb169c2f1b076e10bac3919f9a1f1c130007d3d035024622b82eefc4115d892`:
    the 800 WAVs copied into the cache from the scratch corpus (combined
    hash `3cb4521f…`), the 800 reference outputs, the matcher and its
    tests, the reference runner, the classifier v2 and its tests,
-   `gate_counts.py`, the M33 manifest, the A76 tools (`pitime.sh`,
-   `pipush-al.sh`, `livebits0.py`), the build and M33 scripts
-   (`xbuild.sh`, `m33path.sh`, `m33sum.py`) and `env.sh`), and refuses
+   the counting script, the M33 manifest, the A76 timing, build-and-copy
+   and throttle tools, the cross-build and M33 path and summary scripts,
+   and the environment script), and refuses
    unless there are exactly 800 WAV files and 800 in the manifest.
-   - `build.sh` (`32d914f7a4822577617b889ce52a88003ecec24e506ec2aff871b0cb8b66809e`):
-     builds `pb-gate2` and `dec-gate2` from `gate2.env`'s `CODE`; refuses
+   - The build script (`32d914f7a4822577617b889ce52a88003ecec24e506ec2aff871b0cb8b66809e`):
+     builds `pb-gate2` and `dec-gate2` from the settings file's `CODE`; refuses
      unless the base binary is round 1's (`dec-base`, sha256
      `88281a8450c14317a8563944e670a92d5cd896a658435f9f95d67046f1436b30`,
-     2980198's build); writes `bin.sha256`; refuses to rebuild.
-   - `gate2_x86.sh` (`c370291dfcb70b9328bbfd0172b5b7a4861470fc034d750266a464951bc53baa`):
-     as `gate_x86.sh` except: the checks above and the binaries'
-     (`bin.sha256`); the blocks from `gate2.env`; `pb-gate2`/`dec-gate2`;
+     2980198's build); writes the binaries' manifest; refuses to rebuild.
+   - The x86-64 script (`c370291dfcb70b9328bbfd0172b5b7a4861470fc034d750266a464951bc53baa`):
+     as the first round's except: the checks above and the binaries'
+     (their manifest); the blocks from the settings file; `pb-gate2`/`dec-gate2`;
      `compare … --partial --gain`; the WAVs from the cache copy; a new
      output directory (refuses to run twice).
-   - `gate2_pi.sh` (`bee314f4363b1a2cb4e51632c6cb09c68455e4a96dbfd0d66e8102bc4b47a0fe`):
-     as `gate_pi.sh` except: the checks above; the aligned build of
-     `CODE`; the block from `gate2.env`; **before each benchmark it
+   - The A76 script (`bee314f4363b1a2cb4e51632c6cb09c68455e4a96dbfd0d66e8102bc4b47a0fe`):
+     as the first round's except: the checks above; the aligned build of
+     `CODE`; the block from the settings file; **before each benchmark it
      refuses to start unless `get_throttled` reads 0x0**; validity by
-     `livebits0.py` (`a275b20ca78263f2f2a6c358ca12f075137dd5bb929651d58bb2693d14ed14e5`;
+     the 0x0 throttle sampler (`a275b20ca78263f2f2a6c358ca12f075137dd5bb929651d58bb2693d14ed14e5`;
      a run with no samples is invalid too); a new output directory, or
      with `retry` a second one (below); each refuses to run twice; on a
      void it stops and says so.
-   - `gate2_m33.sh` (`dd173b2c534bb8df4db0cbefefb8ba41fc98b52d69f45acbd670a64ad043ee35`):
-     as `gate_m33.sh` except: the checks above; the library from `CODE`;
+   - The M33 script (`dd173b2c534bb8df4db0cbefefb8ba41fc98b52d69f45acbd670a64ad043ee35`):
+     as the first round's except: the checks above; the library from `CODE`;
      a new output directory.
-   - `gate_counts.py` copied unchanged (`db32c831…`).
+   - The counting script copied unchanged (`db32c831…`).
 
-   **Gate commit, in this order:** write `gate2.env` (`CODE` = the full
+   **Gate commit, in this order:** write the settings file (`CODE` = the full
    sha of the code commit, `BLK` = the gain block, `EMPTY` = the 20
-   empty blocks) and `env.sha256`; run `build.sh` (it reads `CODE`);
+   empty blocks) and its manifest; run the build script (it reads `CODE`);
    then commit the plan naming the blocks and recording `CODE`, the
-   sha256 of `gate2.env`, of `env.sha256` and of `bin.sha256`, and the
+   sha256 of the settings file, of its manifest and of the binaries' manifest, and the
    three binaries' sha256. The gate scripts are run only after that
    commit.
 
@@ -2711,7 +2711,7 @@ A76 commands and the R definition, the scripts' steps — except:
 on 2026-11-01 (EXT5V 4.997 V; `get_throttled` 0x0 forty minutes after
 boot). The baseline is now **0x0**: a run is valid only if **every**
 throttle sample during it reads 0x0; **any** bit, the sticky bits 16–19
-included, voids it (`livebits0.py`). The first round's wording ("the
+included, voids it (the 0x0 throttle sampler). The first round's wording ("the
 sticky 0x50000 is the bench's baseline since boot … not a failure",
 live bits 0–3 void a run) no longer applies; the round-1 A76 numbers
 (`gosd1`, and the follow-ups' A76 measurements) were taken on the old
@@ -2719,11 +2719,11 @@ supply and are valid under the old rule, as recorded.
 
 **A voided A76 run** (any throttle bit during it, or no samples) is
 **no result — not a fail.** It may be repeated **once**, into a new
-directory (`gate2_pi.sh retry`), after a reboot of the bench, with the
+directory (the A76 script's `retry` mode), after a reboot of the bench, with the
 void recorded in the findings. A reboot is the maintainer's
 call: on a void the run stops and is reported, and the maintainer is asked.
 **A second void leaves the round incomplete**: reported, **no verdict**.
-`gate2_pi.sh` also refuses to start a benchmark while `get_throttled`
+The A76 script also refuses to start a benchmark while `get_throttled`
 reads anything but 0x0.
 
 **Residual risk of the paired CRC gate (disclosed).** Against OSD off,
@@ -2795,7 +2795,7 @@ Constraints: bit-identical on every target; no new scratch or storage
 (stack and flash changes stated); the second time-search step's reuse
 (303 KB) is not revisited. Evidence as in O23.
 
-## Next: gated, result-changing rounds
+## Next: measured, result-changing rounds
 
 Each changes results and needs its own acceptance (the run sets, the
 800 WAV slots, a low-level set for anything that narrows the samples):
@@ -3608,7 +3608,7 @@ Every acceptance name re-checked unused on both test machines on
 freeze on 2026-11-12 and 2026-11-14 (20 m, 81 slots each, none clipped;
 162 slots and 3 287 depth-3 reference decodes together), are stored
 apart from the development recordings as
-`n2-offair/261112_214856_TS-570D` and `n2-offair/261114_232148_TS-570D`,
+the 2026-11-12 session (TS-570D, 20 m) and the 2026-11-14 session (TS-570D, 20 m),
 each with a manifest of every file's SHA-256 (the WAV slots, the 48 kHz
 originals, `slots.jsonl`, `session.json`, and `reference.jsonl`, the
 reference decoder's depth-2 and depth-3 output):
@@ -4568,7 +4568,7 @@ M1:
 seed 103, `spread-a3`, `spread-a3x`, `spreadlow-a3` and `ptn3`.
 
 **The two new off-air sessions** were recorded by the maintainer on 2026-11-21
-(`261121_173734_TS-570D`) and on 2026-11-23 (`261123_201932_TS-570D`), and are kept apart
+and on 2026-11-23 (both TS-570D, 20 m), and are kept apart
 from the development recordings. No build of this decoder has read either one. Before C runs
 on them:
 - the manifest of every file's SHA-256 is committed;

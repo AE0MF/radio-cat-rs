@@ -511,9 +511,9 @@ and cat-signal-audio --features device.
 
 ## Review fixes (2026-10-06): `planning/code_review/findings.md` "feat/cat-morse review"
 
-Worktree `../radio-cat-rs-morsefix`, branch `fix/cat-morse-review` (from
+Worktree `radio-cat-rs-morsefix`, branch `fix/cat-morse-review` (from
 `feat/cat-morse`). TDD: a failing regression test reproducing each
-reviewer scenario first, then the fix. Commit per finding/tight group.
+reported scenario first, then the fix. Commit per finding/tight group.
 
 1. Decoder floor robust to a tone during warm-up: a low-percentile floor
    (min-tracking over the warm-up windows) instead of a mean; tests

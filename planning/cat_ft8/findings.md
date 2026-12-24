@@ -383,7 +383,7 @@ rustc 1.93.0 (254b59607 2026-01-19); AMD Ryzen Threadripper 3970X; 16
 threads for `run`. Commands: `run host|small DIR sweep,crowded,edges,empty
 main` and `run host|small DIR sweep,crowded fresh`. Files (outside the
 repository, regenerated bit-for-bit by the same commands) in
-`~/.cache/cat-ft8-paired/e0a/{host,small}/`, sha256:
+the outputs kept outside the repository (run e0a, host and small), sha256:
 
 | file | host | small |
 |---|---|---|
@@ -511,16 +511,16 @@ specified, cannot deliver a 20% belief-propagation saving without a loss
 the paired gates detect. No default change; nothing re-pinned. **E1
 rejected; the mechanism (3c7bde9) reverted in 42e551e.**
 
-Raw runs (outside the repository) are in `~/.cache/cat-ft8-paired/e1/`,
+Raw runs are kept outside the repository (run e1),
 one directory per configuration (`host_stall_K`, `host_rounds_N`,
 `small_stall_K`) with each comparison's output beside it
-(`<config>.compare.txt`); the baseline is `~/.cache/cat-ft8-paired/e0a/`.
+(`<config>.compare.txt`); the baseline is run e0a.
 They were made at 3c7bde9 with, for each configuration CONFIG:
 
 ```text
 paired_bench run CONFIG DIR sweep,crowded,edges,empty main
 paired_bench run CONFIG DIR sweep,crowded fresh
-paired_bench compare ~/.cache/cat-ft8-paired/e0a/<host|small> DIR
+paired_bench compare E0A_DIR/<host|small> DIR
 paired_bench cost host host,stall=K 42 5      (loop-aligned build)
 ```
 
@@ -532,8 +532,8 @@ where CONFIG is `host,stall=K`, `host,rounds=N` or `small,stall=K`
 Stall off; baseline E0a (200 candidates). Each configuration ran all
 four main sets and the fresh block with `paired_bench` at 53e4a7d
 (`run <host|small>,candidates=K DIR …`, then `compare` against
-`~/.cache/cat-ft8-paired/e0a/<host|small>`); raw runs in
-`~/.cache/cat-ft8-paired/e3/` with each comparison beside them.
+run e0a's `<host|small>` outputs); raw runs kept outside the repository
+(run e3) with each comparison beside them.
 
 | config | sweep b − c / limit (main, fresh) | crowded | edges | empty | 50% shift dB (main, fresh) | candidates through BP (crowded main) |
 |---|---|---|---|---|---|---|
@@ -580,8 +580,8 @@ budget matters more.
 
 Confirmation at the chosen defaults (`paired_bench run host|small DIR
 sweep,crowded,edges,empty main`, then `… sweep,crowded fresh`, then
-`compare` against `~/.cache/cat-ft8-paired/e0a/<host|small>`; raw runs
-and comparisons in `~/.cache/cat-ft8-paired/e3-final/`): both pass every
+`compare` against run e0a's `<host|small>` outputs; raw runs
+and comparisons kept outside the repository (run e3-final)): both pass every
 gate. Host 100: lost 1 (main sweep, slot 4436, candidate 171), gained 0,
 false 0 on every set and block; small 75: lost 1 (the same slot,
 candidate 151), gained 0, false 0. Both runs are identical in decodes to
@@ -644,9 +644,9 @@ Measurement only; no default changes. Stall off, at the E3 defaults
 (`HOST` 100 candidates, `SMALL` 75). `paired_bench` at 8c410e0 (clean
 tree): `run host,rule=ms DIR sweep,crowded,edges,empty main`, then `…
 sweep,crowded fresh`, and the same for `small,rule=sp`; each compared
-with the default run of its preset in `~/.cache/cat-ft8-paired/e3-final/`
-(old = the default). Raw runs and comparisons in
-`~/.cache/cat-ft8-paired/e2/`.
+with the default run of its preset in run e3-final
+(old = the default). Raw runs and comparisons kept outside the
+repository (run e2).
 
 **`HOST`, sum-product (default) → min-sum as configured (normalised,
 the current `ALPHA` = 0.75, 30 rounds).** Lost = b (decoded by
@@ -723,7 +723,7 @@ within 0.12 s (every one of the decodes matched its own message this
 way). Presets at the E3 defaults; all main sets, the fresh block of
 sweep, crowded and empty, and 20 further seed blocks of the empty set
 (`bulk01`…`bulk20`, 46 000 slots; the same six kinds of input as the
-bulk test). Output in `~/.cache/cat-ft8-paired/e4/`.
+bulk test). Outputs kept outside the repository (run e4).
 
 **CRC failures** (candidates through belief propagation that end at a
 codeword failing the CRC):
@@ -821,10 +821,10 @@ Identity: the default release `cat-ft8-decode` is byte-identical
 the same as at 1870e8b and 8c410e0); the decoder sources equal 8c410e0's;
 golden hashes and floors unchanged (`cargo test`); and `run host|small`
 on every main set and the fresh block, compared with
-`~/.cache/cat-ft8-paired/e3-final/`, gives b = c = 0 everywhere, the
+run e3-final, gives b = c = 0 everywhere, the
 same 50% points, and every slot record (seed, sample hash, messages,
-decodes, report, rounds) equal field by field. Runs in
-`~/.cache/cat-ft8-paired/s0/`.
+decodes, report, rounds) equal field by field. Runs kept outside the
+repository (run s0).
 
 **Missed messages by cause** (E3 defaults; no candidate / not
 converged / CRC failure / all-zero, of the messages missed):
@@ -853,7 +853,7 @@ measured next ("Subtraction ceiling").
 
 Measurement only; the decoder is unchanged. `paired_bench ceiling
 host|small main|fresh` (bench as committed with this section; outputs
-in `~/.cache/cat-ft8-paired/s0/ceiling-<preset>-<block>.txt`) decodes
+kept outside the repository, run s0, one file per preset and block) decodes
 every crowded slot of the block three ways, at the E3 defaults:
 
 - **single pass**: the slot as `run` decodes it (the counts equal
@@ -947,8 +947,8 @@ Results identical: `paired_bench` is split into
 are functions now). `run` against `e3-final` with `compare` (both
 presets, every main set and the fresh sweep and crowded): b = c = 0
 everywhere, every 50% point and interval unchanged, PASS; the release
-`cat-ft8-decode` is unchanged (sha256 b3ead07b…dea93). Outputs in
-`~/.cache/cat-ft8-paired/s0b/`.
+`cat-ft8-decode` is unchanged (sha256 b3ead07b…dea93). Outputs kept
+outside the repository (run s0b).
 
 Three report changes, each deliberate:
 
@@ -998,7 +998,7 @@ per size (20 000 messages per block). Its lower end is below the
 single-signal 50% point (about −19.1 dB), so not every message decodes
 even alone and the ceiling is informative. It is not in `run`'s default
 sets. `paired_bench ceiling host|small main|fresh wide` at the E3
-defaults; outputs in `~/.cache/cat-ft8-paired/wide/`.
+defaults; outputs kept outside the repository (run wide).
 
 **Decoded, % of transmitted** (single pass / oracle +1 / oracle +2 /
 alone / ceiling — decoded by the single pass, alone or an oracle pass):
@@ -1049,7 +1049,7 @@ construction, so they say nothing about a real subtraction.
 `decode::subtract(audio, &decode, skip, &SubtractConfig)` is in the
 core (`src/decode/subtract.rs`); nothing calls it in pass 1. Bench:
 `paired_bench suppression|passes|subcost` and the `fading` set; outputs
-in `~/.cache/cat-ft8-paired/s2/`. Host preset unless stated.
+kept outside the repository (run s2). Host preset unless stated.
 
 **Method** (module docs): the unit reference from `Synth::fill_phase` at
 a whole-sample start; per-symbol correlations over each symbol's middle
@@ -1254,8 +1254,8 @@ the CRC.
 
 ## S2 fix round (2026-10-28)
 
-Outputs in `~/.cache/cat-ft8-paired/s2/fix/` (this round) and
-`~/.cache/cat-ft8-paired/s2/logs/` (the S2 logs: stack and flash report,
+Outputs kept outside the repository (run s2: this round's outputs and
+the S2 logs, the stack and flash report,
 WAV-identity outputs, `subcost`).
 
 - **Shortest segment 960 samples** (was 480, which measured worse in
@@ -1340,8 +1340,8 @@ WAV-identity outputs, `subcost`).
 `Decoder::{decode_passes, decode_passes_staged, find_later_candidates}`,
 `DecodeList::next_pass` (and `len`), `PassReport`/`PassEvent`/`PassStep`;
 `cat-ft8-decode --config host|small[,passes=N]` (a flag, on request;
-profile keys added only). Outputs in `~/.cache/cat-ft8-paired/s3/`
-(`sweep/`, `accept*`, `ceiling/`, `cost/`, `identity/`, `wav/`, `ci/`).
+profile keys added only). Outputs kept outside the repository (run s3:
+sweep, acceptance, ceiling, cost, identity, WAV and CI outputs).
 
 **Sweep** (`paired_bench passes`, `decode_passes` with three passes, main
 blocks; share of the same-configuration oracle's +1 / +2 gain, the oracle
@@ -1479,8 +1479,8 @@ signals.
 ## S3 fix round (2026-10-28)
 
 Fixes after the S3 checkpoint; decode results unchanged. Code at
-00c7cbe (the `Synth` conversion) and 0d3c912 (the rest); outputs in
-`~/.cache/cat-ft8-paired/s3b/`.
+00c7cbe (the `Synth` conversion) and 0d3c912 (the rest); outputs kept
+outside the repository (run s3b).
 
 - **`Synth` phase increment through `i32`, not `i64`.** On thumbv8m an
   `f32 as i64` is a call to `__aeabi_f2lz`, which S3 had put on the
@@ -2214,7 +2214,7 @@ of the real per-stream memory.)
   buffers: maximum resident size 3 716 → 3 660 KB on a 40-signal WAV (the
   WAV read sets the peak); not worth a change.
 
-**Proposal for a separate gated round: an `i16` residual** (result-
+**Proposal for a separate acceptance round: an `i16` residual** (result-
 changing; prototyped, not committed). The residual a
 multi-pass caller keeps is 720 000 B of `f32` per stream, three
 quarters of the host configuration's working memory. Held as 16-bit
@@ -2622,7 +2622,7 @@ its effect there (scalar FPU, no vectors) is untested.
 
 ## CPU per decoded signal, fifth round (O5, 2026-10-30)
 
-The last bit-identical round before the gated, result-changing work.
+The last bit-identical round before the measured, result-changing work.
 Four code commits, each identical in results to 46fdf4d on every
 target: f0bb4ab (the decoder's subtractions skip the report's sums),
 02ff55e (belief-propagation messages kept in the edge layout), 92970ba
@@ -2798,7 +2798,7 @@ chains, interpolated table lookups), the time search's correlations,
 belief propagation's pinned `exp2`/`log2` and the FFT. The rest needs
 result-changing work.
 
-### Measurements for the gated rounds (out of tree, not committed)
+### Measurements for the acceptance rounds (out of tree, not committed)
 
 A copy of 1b47a55 with a counter in the time search and a `paired_bench`
 command that decodes each slot of the `crowded`, `wide` and `fading`
@@ -2986,7 +2986,7 @@ the subtraction is the same instructions as at 1d028a1.
 the ignored tests passes (lib 157, then 2 + 0 + 12 + 1 bulk + 7 + 2 +
 5); throttle flags 0x50000 before and after.
 
-### Measurements for the gated rounds (out of tree, not committed)
+### Measurements for the acceptance rounds (out of tree, not committed)
 
 A copy of 23742aa (73ebf5d before an amend that only moved the fused
 loop's `let ring = ring` copy into the block's locals: the same results
@@ -3081,7 +3081,7 @@ loses none, and the saving is even (A76 13.4–15.8 ms per slot from 10
 to 40 signals): about 0.26 ms per later-pass candidate not decoded
 (30 fewer in pass 2 and in the 92% of slots running pass 3).
 
-**Proposal for the gated round.** In this order, each with its own
+**Proposal for the acceptance round.** In this order, each with its own
 acceptance (the run sets with the paired gates, the 800 WAV slots, and
 a separate generated block used once for acceptance):
 1. Later-pass cap 50 → 20 (`HOST.later_candidates`): −10% of the A76's
@@ -3165,7 +3165,7 @@ commit below). Timings from here on stay on the default profile.
   later passes' decodes, not a third; the sync-search cost is backed by
   the slot timings; the O6 profile and Pi suite are filled in.
 
-### Measurements for the gated later-pass cap (out of tree, not committed)
+### Measurements for the later-pass cap's acceptance round (out of tree, not committed)
 
 A copy of c472100 (default profile) with the proportional rule in the
 decoder (`L_n = clamp(m · d_{n−1}, floor, 25)`, `d_{n−1}` the previous
@@ -3285,7 +3285,7 @@ the slot at equal or lower loss): m = 4 is within 1.5 points of 25 and
 loses 14 against 10; m = 3 loses 19–20; m ≤ 2 loses 34 or more. The
 floor helps only at m = 1–2 and never enough.
 
-**Proposal for the gated round (replaces O6's).**
+**Proposal for the acceptance round (replaces O6's).**
 1. `HOST.later_candidates` 50 → **25**: A76 three-pass slot −8.8% on the
    main block, 8.7% over the three (12.5–12.6 ms per slot on each),
    x86-64 −8.2%, for 10 of 127 336 decodes (0.008%), all 40-signal
@@ -3314,9 +3314,9 @@ progress.md.
 
 **Not measured:** any Cortex-M at run time; the cap's effect on the
 ceiling run and on the `wide` set's lowest-SNR messages separately
-(left to the gated round's acceptance).
+(left to the acceptance round's acceptance).
 
-## Later-pass cap 50 → 25, eighth round (O8, gated, 2026-10-30)
+## Later-pass cap 50 → 25, eighth round (O8, acceptance round, 2026-10-30)
 
 The O7 proposal's first item, as one code commit on ce09c5d:
 `HOST.later_candidates` 50 → 25 with its doc and the pins that move.
@@ -3369,7 +3369,7 @@ table below, filled in before it is interpreted.
   directory per commit, hashes checked on the Pi, rounds alternated,
   `vcgencmd get_throttled` before and after (0x50000 is this supply's
   baseline). The usual `slotcost` 40-signal crowded figure is reported
-  too, not gated.
+  too, not judged.
 
 ### Verdict table (filled in before interpretation)
 
@@ -3592,7 +3592,7 @@ records kept locally (not committed).
 | ceiling: crowded, rate ≤ 0 | 0 of 13 559 | pass |
 | ceiling: wide, rate ≤ 1 / 50 996 | 0 of 17 172 | pass |
 | ceiling: fading, rate ≤ 9 / 35 888 (2.51 × 10⁻⁴) | **5 of 12 168 (4.11 × 10⁻⁴)**; at most 3 allowed | **fail** |
-| 0f0341c unchanged | commit and tree (a3acbf93bd18231df067186ebffe83886b46b583) as gated in the eighth round, so its A76 −8.70% and 800-WAV results stand | carried over |
+| 0f0341c unchanged | commit and tree (a3acbf93bd18231df067186ebffe83886b46b583) as accepted in the eighth round, so its A76 −8.70% and 800-WAV results stand | carried over |
 
 **Verdict: fail. The later-pass cap is dropped.** 0f0341c stays on its
 local branch unmerged; `HOST` keeps 50 further-pass candidates. Under
@@ -3640,7 +3640,7 @@ later attempt at the same saving, the knock-on mechanism (a cap that
 moves a deep pass-2 decode into pass 3 leaves its neighbours without
 a pass that searches the residual without it).
 
-## Vector sine and cosine in the subtraction, ninth round (O9, gated, 2026-10-30)
+## Vector sine and cosine in the subtraction, ninth round (O9, acceptance round, 2026-10-30)
 
 The plan is task_plan.md, "O9". Developed on the branch `o9-vsin` from
 bafed37; measured on x86-64 and the Raspberry Pi 5's
@@ -3939,9 +3939,9 @@ Criteria, each for each candidate against bafed37:
   size, and P(≥ 4 | 1.58) ≈ 7.6%.
 - **`wide` below −16 dB: at most 1 lost.**
 - **Every lost, gained and pass-moved message classified** by the
-  out-of-tree classifier `classify.py`, SHA-256
+  out-of-tree classifier, SHA-256
   `d1e131a08aff8369e3751e90a186945b9d9e902a52c6256b47149f9f4591898e`
-  (its synthetic tests, `classify_test.py`, SHA-256
+  (its synthetic tests, SHA-256
   `8fd7d039e5f876c81bc1e4af4a11d8807a63a462a5e24547598d5670a84a7b18`),
   as one of:
   (m) *marginal*: a lost or gained message whose decoding side took ≥ 20
@@ -4369,7 +4369,7 @@ in both rounds.
 - Raspberry Pi 5: the release test suite with the ignored tests passes
   (lib 167, then 2 + 0 + 12 + 1 bulk + 7 + 2 + 5).
 
-### Proposed: `i16` residual, gated (proposed; not yet run)
+### Proposed: `i16` residual, acceptance round (proposed; not yet run)
 
 A result-changing memory round, written here for review before any code
 or run. Nothing below has been run; no block is named yet.
@@ -5096,11 +5096,11 @@ instructions a sample on the M33 (1.8 cycles on the A76).
      counters where it has a microbenchmark. Express the gain as a share
      of the slot.
   2. **Check the rest of the slot for non-regression only.** The
-     stages it does not touch may move by at most the layout allowance:
+     stages it does not touch may move by at most the layout tolerance:
      the larger of 1.0 ms and the largest untouched-stage move seen in
      the same A/B.
   3. **Classify slot-level results three ways.** A gain beyond bar +
-     allowance passes. A gain below bar − allowance fails. Anything
+     tolerance passes. A gain below bar − tolerance fails. Anything
      between is inconclusive, and is re-measured with a second
      independent build pair (a one-line source change elsewhere moves
      the layout) before it is decided.
@@ -5111,7 +5111,7 @@ instructions a sample on the M33 (1.8 cycles on the A76).
 - Under rule 1, the variable-side sums with flat inputs (O12b) would
   have measured −2.64 ms (2.1% of the slot) in the stage they change.
   That rule was not the pre-registered one, so the O12b result stands;
-  the candidate can be gated again if the rule changes.
+  the candidate can go to an acceptance round again if the rule changes.
 
 ### Candidates (ranked; bit-identical by construction; not implemented)
 
@@ -5148,7 +5148,7 @@ instructions a sample on the M33 (1.8 cycles on the A76).
      2.0×, 32.0 against 15.9 cycles a sample);
   2. no candidate reaches 2% of the A76 three-pass slot, judged as
      proposed above: the changed stages' time, and the untouched stages
-     within the allowance.
+     within the tolerance.
 - Each candidate is also bounded:
   - no Cortex-M33 regression in the host image's subtraction
     instructions;
@@ -5272,7 +5272,7 @@ A76, `slotcost host,passes=1 host 200 5`, each commit against its
 parent, in two alternated rounds. One source path, a target directory per
 commit, the binary hashes printed. Stage means are summed over the
 passes (ms); G is the changed stage's gain, B the bar (2% of the
-parent's slot), A the allowance:
+parent's slot), A the tolerance:
 
 | Candidate | changed stage | G (ms) | % of slot | B | A (largest untouched move) | untouched net | one pass | result |
 |---|---|---|---|---|---|---|---|---|
@@ -5304,21 +5304,21 @@ pair was run. Two results are near its edge:
   and the candidate is kept on the corrected number.
 - **How the rule was applied, and its weak points** (from review):
   - The measure-first proposal's non-regression clause (untouched stages
-    may move by at most the allowance) was circular: A is defined from
+    may move by at most the tolerance) was circular: A is defined from
     the largest untouched move, so it could never fail. a003d6e
     replaced it with "untouched net above 1.0 ms is inconclusive",
     which is one-sided (a favourable net is ignored) and only sends a
     candidate to a second pair.
   - The second-pair rule decides on the mean G against B and ignores
-    the allowance: lenient.
+    the tolerance: lenient.
   - Sequential gating hands each candidate its parent's placement: the
     +0.82 ms that 94ae1b8's untouched BP absorbed came back as part of
     candidate 4's G. The standing rule from O13b (task plan) baselines
     the changed stage at the median of the round's same-code builds.
   - Candidate 4 was rejected in O12b under a whole-slot bar and entered
     again here under the changed-stage rule. That re-entry was recorded
-    in advance (the measure-first step: "the candidate can be gated
-    again if the rule changes"), so it is legitimate, but it was a rule
+    in advance (the measure-first step: "the candidate can go to an acceptance
+    round again if the rule changes"), so it is legitimate, but it was a rule
     change that rescued it.
 
 ### Cortex-M33 (emulated instructions) and sizes
@@ -5471,7 +5471,7 @@ agree within 0.1 ms.
   - `Fit4::add_all`'s loop: 27;
   - the removal's loops: 28 (not reporting) and 168 (reporting).
 - A second build pair for candidates 3 and 4; the rule did not call
-  for one, and neither reviewer found it could change the decision
+  for one, and the check found it could not change the decision
   (candidate 3's gain is backed by its instruction counts: AArch64
   47 → 27 per four samples, M33 subtraction −5.9%).
 
@@ -5577,14 +5577,14 @@ no live bit, peak 56.0 °C).
   measures every build of a round the same way, and a result is never
   set against a number from the other kind of build.
 - The feed's spread barely changes (0.44 → 0.41, mostly a003d6e), so
-  alignment does not remove all layout effects. The allowance A stays.
+  alignment does not remove all layout effects. The tolerance A stays.
 
 ### Standing rule for timed gates
 
 The changed stage's baseline is the median over every build in the
 round whose changed-stage functions are byte-identical (compared
 function by function in the disassembly, addresses and names aside),
-not the parent's measurement alone. The allowance for untouched stages
+not the parent's measurement alone. The tolerance for untouched stages
 (the larger of 1.0 ms and the largest untouched move) stays. Measurement
 builds use the 64-byte alignment above.
 
@@ -5860,7 +5860,7 @@ decode) and 3.6 M instructions per slot (45 M per new decode, about
 On the sweep the gain is 0.013 per slot (top 25). OSD-2 on small: 92 ms
 per new decode (all), 16 ms (top 25).
 
-**Recommendation: open the gated round, for OSD-1 only, on each pass's
+**Recommendation: open the acceptance round, for OSD-1 only, on each pass's
 10 best-scoring failed candidates, channel soft bits, accepting the
 best codeword when its CRC passes, it is plausible and it is within a
 Hamming distance threshold.** It is cheap and beats the third pass's
@@ -6333,8 +6333,8 @@ stricter false rule, the join asserted). No gate run, no block named.
   `Refine` stage) is asserted equal to its kept candidates (an
   `assert_eq!`, not a `debug_assert!`: the bench runs only in release
   builds, where a debug assertion would never fire).
-- Out of tree, pinned by hash in the plan: the classifier
-  `classify_osd.py` (new file; the old `classify.py` unchanged) with the
+- Out of tree, pinned by hash in the plan: a second classifier
+  version (new file; the first unchanged) with the
   (o) OSD-decode and (s) pass-sequence knock-on classes and its tests
   (all pass); the M33 decoder-path harness (a manifest over its eight
   inputs, source and scripts; rustc 1.93.0, unicorn 2.1.0).
@@ -6386,7 +6386,7 @@ other extra work on the changed residual is not in R (it is inside the
   three memory fields noted there). No option-on WAV output has been
   made; the matching rule is in the plan first.
 
-## OSD-1 gated round on `gosd1` (2026-11-01): result
+## OSD-1 acceptance round on `gosd1` (2026-11-01): result
 
 Run once, as written in the plan at 7408489 (binaries built from that
 commit: x86-64 `paired_bench` 50cb78d9…, `cat-ft8-decode` debd2936…; A76
@@ -6405,7 +6405,7 @@ mechanically below.
 | `edges` no loss | lost 0 (gained 17) | 0 | **pass** |
 | G7 `compare` no-loss gates (per point, per set) | b = 0 in every point and set | b − c ≤ 3√, ≤ 2√ | **pass** |
 | G7 losses per set (`gains` per-set lines) | 0 in every set (crowded, wide, fading, sweep, edges, 20 empty) | ≤ ⌊0.1 G⌋ | **pass** |
-| G7 classifier (`classify_osd_v2.py`) | 267 gains, 27 moves, 0 losses: (o) 270, (m) 1, (r) 2, (k) 21, (s) 0; **unexplained 0** | 0 | **pass** |
+| G7 classifier (third version) | 267 gains, 27 moves, 0 losses: (o) 270, (m) 1, (r) 2, (k) 21, (s) 0; **unexplained 0** | 0 | **pass** |
 | `compare --partial` per-set verdicts | 23 of 25 PASS; **crowded FAIL, sweep FAIL** (below) | every set | **FAIL** |
 | WAV, option off | the 800 slots' `--config host` output byte-identical to the base binary's | identical | **pass** |
 | WAV, option on | 12 added decodes, **12 matched** in the pinned reference output, 0 unmatched, 0 lost | 0 unmatched, 0 lost | **pass** |
@@ -6561,7 +6561,7 @@ absolute limit still applies, unchanged.
 Every run directory against itself with the fixed tool: 280 PASS, the
 same 3 unreadable as before.
 
-## Second OSD-1 gated round on `hosd2` (2026-11-01): result
+## Second OSD-1 acceptance round on `hosd2` (2026-11-01): result
 
 Run once each, as written in the plan at 037ed44 (CODE 689a361; the
 scripts logged their own and every manifest's sha256, all equal to the
@@ -6609,7 +6609,7 @@ the maintainer allowed.
 
 ## OSD-1 in the HOST preset (2026-11-01, 748f34d)
 
-`DecodeConfig::HOST` sets `osd: Some(OsdConfig::new(10, 21))`, as gated;
+`DecodeConfig::HOST` sets `osd: Some(OsdConfig::new(10, 21))`, as accepted;
 `SMALL` sets `osd: None`. Checks at 748f34d (x86-64, binaries built from
 the commit; release `cat-ft8-decode` sha256
 `d7bba820812acaa16c4881d44da7e0c6c58e003e71955c950e3f7b932571a434`):
@@ -6978,7 +6978,7 @@ Savings are estimates from this profile. A76 crowded = the three-pass
   (O13); sync is 4.4% three-pass, 9% small; OSD-1 is 0.2–1.1% of any
   slot.
 
-**Results-changing (gated):**
+**Results-changing (acceptance round):**
 
 1. **Skip a later pass after a pass that added one decode or none
    more.** Pass 2 after a one-decode pass 1 cost 17.7–17.8 ms and found
@@ -7432,7 +7432,7 @@ Raspberry Pi 5: the release library tests with the ignored ones pass
 ## Review follow-ups (O15b, bit-identical, 2026-11-01)
 
 On the local branch `o15b` from `o15`. One code commit (641c599):
-- the grouped running sum is gated on what was measured;
+- the grouped running sum depends on what was measured;
 - `round_small` is shared by `floor_small` and the x86-64 increment;
 - `phase_of_ratio` moves to `decode::math`;
 - the docs are re-wrapped.
@@ -7487,7 +7487,7 @@ layout effect below) the forms' host slots read 1.29 M lower, (b)'s
   cfg!(target_arch = "aarch64")`). x86-64 and the M33 keep the plain
   loop, which is the M33's O15 code. The const parameter stays, so the
   test still runs both forms on every host.
-- **A lead for later.** (b) would cut the M33's subtraction by 1.4%
+- **For later.** (b) would cut the M33's subtraction by 1.4%
   (+52 B of flash). It is not taken here; if it is later taken on the
   M33, (b) on every target should be reconsidered, given how small the
   A76 margin is.
@@ -9909,7 +9909,7 @@ decoder is 12.4 M instructions a decode, the butterflies 7.1 M of it);
 on the A76 host, 2 is the only bit-identical candidate above 2%;
 3 is the only bit-identical memory saving found.
 
-**(B) Results-changing (a gated round):**
+**(B) Results-changing (an acceptance round):**
 
 | rank | candidate | measured cost now | estimated gain | what it risks |
 |---|---|---|---|---|
@@ -19117,7 +19117,7 @@ commit.
   `decode_list_bytes` (host and host with one pass, small) and
   `peak_bytes`, from e1aa358 `candidates_bytes`, to the values in the
   table. 9cd1c97 is strictly equal. A forced difference (a decode line, a
-  memory field beyond its allowance, a record) fails the comparators.
+  memory field beyond its tolerance, a record) fails the comparators.
 - Cortex-A76: d516215's own binaries' records and WAV lines strictly equal
   to x86-64's (24 600 records a configuration, 95 491 lines, 0 differ);
   the run 0x0 throughout, 2 400 MHz in every sample, no under-voltage

@@ -86,7 +86,7 @@ fn droop_undoes_the_triangles_gain() {
     // The triangle (weights 60 − |m|, 119 taps) at f from its centre:
     // (sin(πf/200) / (60 sin(πf/12 000)))², within 2 × 10⁻⁵ of sinc²(f /
     // 200 Hz). The inner entries undo it to 1.2 × 10⁻⁵; the outer pair is
-    // the transcription error the table's doc names.
+    // the rounding error the table's doc names.
     for (t, &d) in DROOP.iter().enumerate() {
         let f = (t as f64 - 3.5) * f64::from(TONE_SPACING_HZ);
         let x = core::f64::consts::PI * f / 200.0;

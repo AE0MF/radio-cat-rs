@@ -126,7 +126,7 @@ Not done, and explicitly not silently dropped:
   `#[monoio::main]`, since `monoio` cannot compile on Windows at all) is
   recorded as a needed follow-on in ADR 0004 §1 but is explicitly out of
   scope for this repository's dispatch queue — a future planning pass in
-  each of those repos, gated on Task 8 landing here and on those repos'
+  each of those repos, waiting on Task 8 landing here and on those repos'
   own architects picking it up, not something this session touched or
   authorized.
 
@@ -224,7 +224,7 @@ real hardware (`radiombf`) as well as CI.
 Both are widget sets, and a widget set is a design artifact as much as a
 code one: what a meter rail looks like, how a band grid is arranged, what
 the absent-capability state shows. `ts570d/.claude/agents/designer.md`
-exists to answer those, and its brief runs in parallel precisely so this
+exists to answer those, and its task runs in parallel precisely so this
 moment does not become a blocked one.
 
 The library work they build on is finished and verified, so the design

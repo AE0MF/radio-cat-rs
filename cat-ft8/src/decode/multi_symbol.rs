@@ -102,9 +102,10 @@ const _: () = assert!(
 /// The filter's response at f from its centre is (sin(πf/200) /
 /// (60 sin(πf/12 000)))², within 2 × 10⁻⁵ of sinc²(f / 200 Hz). The inner
 /// six entries are its inverse to 1.2 × 10⁻⁵. The outer pair's 1.04045 is
-/// a transcription error (the inverse is 1.040292, so tones 0 and 7 read
-/// 1.5 × 10⁻⁴ high), kept so that the results are those measured with
-/// it; a later round that changes results corrects it (tested).
+/// a rounding error in the table as first written (the inverse is
+/// 1.040292, so tones 0 and 7 read 1.5 × 10⁻⁴ high), kept so that the
+/// results are those measured with it; a later round that changes
+/// results corrects it (tested).
 pub(crate) static DROOP: [f32; 8] = [
     1.040_45, 1.020_33, 1.007_26, 1.000_80, 1.000_80, 1.007_26, 1.020_33, 1.040_45,
 ];

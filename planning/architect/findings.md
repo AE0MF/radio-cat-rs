@@ -89,7 +89,7 @@ repo's git graph. Reasons:
 Migrating `ts570d` itself onto these new crates (deleting its local
 `framework`/`serial::io_uring`/`radio::RadioClient` code and pointing at the
 git dependencies above) is **out of scope of this planning pass**. It is a
-separate, later planning pass, gated on this repository's crates actually
+separate, later planning pass, waiting on this repository's crates actually
 existing and being pushed. `ts570d` and `ft991a` were not touched by this
 planning pass, per instruction.
 

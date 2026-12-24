@@ -1206,7 +1206,7 @@ cite one, the text records what it held and what it measured.
   a437134 (default profile): sha256
   9bf5630b4cda44c2f09e829c37e50a46b10cb33e68f942d5d6498c49e4bfa7df.
 
-## Session: 2026-10-30 (O8, later-pass cap 50 → 25, gated)
+## Session: 2026-10-30 (O8, later-pass cap 50 → 25, acceptance round)
 
 - a4fe8e6: O7 notes corrected (one-pass cu1 32.5–32.6; x86-64 fat LTO
   +1.25%; deepest rank at 30 signals 36; 25 halves the loss on the
@@ -1326,7 +1326,7 @@ cite one, the text records what it held and what it measured.
   but for the moved figure; encoder outputs identical. Local CI, the
   embedded checks (no FMA, no `f64` helper) and the Pi release suite
   pass.
-- Proposed, not run: the gated `i16` residual round (findings).
+- Proposed, not run: the `i16` residual acceptance round (findings).
 - O10b (review follow-ups, output-identical):
   - 78d4f2f: stage size a const generic; `Lanes::<L>::OK` from
     `STAGES` (`fft::<8>` fails to build).
@@ -1408,7 +1408,7 @@ cite one, the text records what it held and what it measured.
 - Measured: pool, recovery, false decodes, cost (A76, M33), on
   main/cap1/cap2 and E4's empty blocks. All failed candidates: neither
   replace nor supplement. Each pass's top 10, OSD-1: supplement, 4.3 ms
-  per new decode, 0.104 per slot. Gated round drafted, not run.
+  per new decode, 0.104 per slot. Acceptance round drafted, not run.
 
 ## Session: 2026-10-31 (lean OSD-1 and calibration; branch `osd1` from c3b7dd7)
 
@@ -1423,7 +1423,7 @@ cite one, the text records what it held and what it measured.
   instructions (0.352 M), flash +7.4 KB per image.
 - 69fcfad: calibration fixed before running; run on qv0000–qv2999
   (6.9 M empty slots): T = 21 for host and small.
-- Gated round revised (task plan); proposed, not run.
+- Acceptance round revised (task plan); proposed, not run.
 
 
 ## Session: 2026-10-31 (OSD-1 fix round; branch `osd1`)
@@ -1447,7 +1447,7 @@ cite one, the text records what it held and what it measured.
   code), −0.06 ms (−0.05%) on 107.11 ms. A76 records equal x86-64's.
 - Option off: records and 800 WAV slots identical to 511bf32's.
 - Findings additions (crowded vs empty q_T by pass, assumed parts, n as
-  a mean, the χ² grouping, shared host/small events); the gated round
+  a mean, the χ² grouping, shared host/small events); the acceptance round
   revised for host only (task plan), still proposed, not run.
 
 ## Session: 2026-11-01 (OSD-1 pre-gate fixes; branch `osd1`)
@@ -1456,7 +1456,7 @@ cite one, the text records what it held and what it measured.
   gains` (the gain bars' tool, ≤ −17 dB inclusive), `BLOCK` for
   `slotcost` and `osdpath`, any new false decode fails with OSD on, the
   origin join asserted.
-- Out of tree, hashed in the plan: `classify_osd.py` with (o) and (s)
+- Out of tree, hashed in the plan: a second classifier version with (o) and (s)
   classes and tests; the M33 harness manifest.
 - Gate text: WAV matching rules, R with OSD-triggered subtraction
   (1.64 ms each on the A76), the slotcost command and "up by" pinned.
@@ -1464,17 +1464,17 @@ cite one, the text records what it held and what it measured.
   0.026), 0.0170 at or below −17 dB (bar 0.010); no loss, no new false
   decode; classifier 0 unexplained. Option off identical to 511bf32.
 
-## Session: 2026-11-01 (OSD-1 gated round named; branch `osd1`)
+## Session: 2026-11-01 (OSD-1 acceptance round named; branch `osd1`)
 
 - 4b64991: `gains` checks its inputs (seed, samples, messages; missing
-  set or block). Out of tree, hashed in the plan: `classify_osd_v2.py`
+  set or block). Out of tree, hashed in the plan: a third classifier version
   (wider (s)), the WAV matcher and the reference runner, the gate
   scripts, the M33 manifest (with its `Cargo.toml`, `cargo +1.93.0`).
 - The reference decoder run once on the 800 WAV slots, its outputs
   hashed; no option-on WAV output before it.
 - Gate commit: gain block `gosd1`, empty blocks `gosd1e01`–`gosd1e20`;
   status running.
-- Gated round run once on `gosd1` (x86-64 records and WAV, A76, M33):
+- Acceptance round run once on `gosd1` (x86-64 records and WAV, A76, M33):
   every numeric criterion passes; `compare` fails two of 25 sets
   (crowded: its multi-pass CRC-expectation check, unchanged by OSD-1;
   sweep: its two-sided shift check, the 50% point 0.052 dB better).
@@ -1483,7 +1483,7 @@ cite one, the text records what it held and what it measured.
   passes (3·√ margin; absolute limit reported), `--gain` for a one-sided
   sweep shift. On gosd1: off vs off now PASS (was FAIL); off vs on with
   `--gain` PASS. 56 replayed earlier comparisons and 280 self-comparisons
-  unchanged. Second gated round drafted (proposed, not run).
+  unchanged. Second acceptance round drafted (proposed, not run).
 - 689a361: CRC gate paired per slot (2·√), false checks relative to the
   old run, pass counts printed, gate unit tests. gosd1: off/off and on/on
   PASS; off/on PASS with `--gain` (exploratory). 56 earlier comparisons,
@@ -1494,10 +1494,10 @@ cite one, the text records what it held and what it measured.
 - Gate 2 closure fixes (scripts out of tree, hashed in the plan): the
   A76 0x0 pre-check, a voided run = no result (one repeat after a reboot
   by the maintainer; a second void = no verdict), `CODE` in the hashed
-  `gate2.env`, the base binary pinned, the WAV count checked, `env.sh`
-  hashed, every script logs its and the manifests' sha256; the paired
+  settings file, the base binary pinned, the WAV count checked, the
+  environment script hashed, every script logs its and the manifests' sha256; the paired
   CRC gate's residual risk disclosed; the replay table corrected.
-- Second gated round, named at 037ed44 (`hosd2`, `hosd2e01`–`hosd2e20`,
+- Second acceptance round, named at 037ed44 (`hosd2`, `hosd2e01`–`hosd2e20`,
   CODE 689a361), run once each (x86-64, A76 at 0x0, M33): every
   criterion passes; pooled gain 0.0645 per slot, 0.0190 at or below
   −17 dB; 0 new false decodes; 0 losses; R 6.02 ms. Verdict PASS.

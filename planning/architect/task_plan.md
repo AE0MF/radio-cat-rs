@@ -441,7 +441,7 @@ Task 8 (cat_transport: Windows Transport/ModemControlLines + worker thread)
 
 Not in this queue, and not dropped: `ft991a`'s and `ts570d`'s own Windows
 entry-point work (replacing `#[monoio::main]`), per ADR 0004 §1 — a future
-planning pass in each of those repositories, gated on Task 8 landing here
+planning pass in each of those repositories, waiting on Task 8 landing here
 first and, per this repo's own ground rules, on `ts570d`/`ft991a` not being
 touched by this session.
 
@@ -509,7 +509,7 @@ correspondingly marked "not yet in force."
 not touched by any task below — read-only reference only. The app-side
 work (each `server` adopting the native protocol, deleting its
 `rigctl_radio.rs`, and `ts570d`'s new `gui` crate per its own ADR 0008) is
-a follow-on planning pass **in each app's own repository**, gated on this
+a follow-on planning pass **in each app's own repository**, waiting on this
 queue. Not dropped; not here.
 
 **Verification boundary, changed by ADR 0012**: `x86_64-pc-windows-gnu` is
