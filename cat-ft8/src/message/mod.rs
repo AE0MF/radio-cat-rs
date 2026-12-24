@@ -629,7 +629,8 @@ fn signed_report(s: &str) -> Option<i32> {
 /// The paper gives −30 to +99 dB as `irpt = dd + 35`. WSJT-X 3.0 instead
 /// carries −50 to +50: −30…+50 as `dd + 35` (irpt 5–85) and −50…−31 as
 /// `dd + 136` (irpt 86–105), and unpacks any `dd > 50` as `dd − 101`. This
-/// crate follows WSJT-X so both programs agree on every report.
+/// crate follows WSJT-X so both programs agree on every report, but
+/// [`unpack`] rejects irpt 106–367, which no report packs to.
 fn report_g15(dd: i32) -> Result<u32, Error> {
     let irpt = match dd {
         -30..=50 => dd + 35,
@@ -655,11 +656,15 @@ fn write_g16<W: Write>(out: &mut W, r: bool, g: u32) -> Result<(), Error> {
         }
     } else {
         match g - MAXGRID4 {
+            // No message has the R bit with no report or locator.
             0 => return Err(Error::InvalidPayload),
+            1..=4 if r => return Err(Error::InvalidPayload),
             1 => Ok(()),
             2 => out.write_str(" RRR"),
             3 => out.write_str(" RR73"),
             4 => out.write_str(" 73"),
+            // Reports are −50…+50 only (irpt 5–105; see `report_g15`).
+            106.. => return Err(Error::InvalidPayload),
             irpt => {
                 let mut dd = irpt as i32 - 35;
                 if dd > 50 {
@@ -1233,6 +1238,10 @@ fn unpack_dyn(payload: &Payload, hashes: &mut dyn CallHashes) -> Result<MessageT
             let h10 = r.take(10) as u32;
             let r5 = r.take(5) as i32;
             let (fa, fb) = (c28_field(a, false, 0)?, c28_field(b, false, 0)?);
+            // Both fields are calls, full or hashed; never `CQ`, `DE` or `QRZ`.
+            if matches!(fa, Field::Token(_)) || matches!(fb, Field::Token(_)) {
+                return Err(Error::InvalidPayload);
+            }
             // WSJT-X remembers neither call of a DXpedition message.
             write_field(&mut out, &fa, hashes)?;
             out.push_str(" RR73; ").map_err(w)?;
@@ -1450,6 +1459,84 @@ mod tests {
         assert_eq!(std_call_number("PJ4/K1ABC"), None);
         assert_eq!(std_call_number("K1AB1"), None);
         assert_eq!(std_call_number("11ABC"), None);
+    }
+
+    #[test]
+    fn unpack_rejects_report_values_no_message_defines() {
+        let k1 = std_call_number("K1ABC").unwrap() + NTOKENS + MAX22;
+        let w9 = std_call_number("W9XYZ").unwrap() + NTOKENS + MAX22;
+        let std1 = |r: u32, g: u32| {
+            Bits::new()
+                .put(u128::from(k1), 28)
+                .put(0, 1)
+                .put(u128::from(w9), 28)
+                .put(0, 1)
+                .put(u128::from(r), 1)
+                .put(u128::from(g), 15)
+                .put(1, 3)
+                .finish()
+        };
+        let text = |p: &Payload| unpack(p, &mut NoHashes);
+        // The edges of the defined reports still unpack.
+        assert_eq!(
+            text(&std1(0, MAXGRID4 + 5)).unwrap().as_str(),
+            "K1ABC W9XYZ -30"
+        );
+        assert_eq!(
+            text(&std1(1, MAXGRID4 + 85)).unwrap().as_str(),
+            "K1ABC W9XYZ R+50"
+        );
+        assert_eq!(
+            text(&std1(0, MAXGRID4 + 86)).unwrap().as_str(),
+            "K1ABC W9XYZ -50"
+        );
+        assert_eq!(
+            text(&std1(1, MAXGRID4 + 105)).unwrap().as_str(),
+            "K1ABC W9XYZ R-31"
+        );
+        assert_eq!(
+            text(&std1(0, MAXGRID4 + 4)).unwrap().as_str(),
+            "K1ABC W9XYZ 73"
+        );
+        // Reports beyond the range no message carries.
+        for irpt in [106, 107, 200, 367] {
+            for r in [0, 1] {
+                assert_eq!(text(&std1(r, MAXGRID4 + irpt)), Err(Error::InvalidPayload));
+            }
+        }
+        // R with nothing, RRR, RR73 (the reserved value) or 73.
+        for irpt in 1..=4 {
+            assert!(text(&std1(0, MAXGRID4 + irpt)).is_ok(), "{irpt}");
+            assert_eq!(text(&std1(1, MAXGRID4 + irpt)), Err(Error::InvalidPayload));
+        }
+    }
+
+    #[test]
+    fn unpack_rejects_tokens_in_dxpedition_calls() {
+        let w9 = u128::from(std_call_number("W9XYZ").unwrap() + NTOKENS + MAX22);
+        let dx = |a: u128, b: u128| {
+            Bits::new()
+                .put(a, 28)
+                .put(b, 28)
+                .put(0, 10)
+                .put(5, 5)
+                .put(1, 3)
+                .put(0, 3)
+                .finish()
+        };
+        assert!(unpack(&dx(w9, w9), &mut NoHashes).is_ok());
+        assert!(unpack(&dx(u128::from(NTOKENS), w9), &mut NoHashes).is_ok());
+        // DE, QRZ, CQ, CQ 000 and CQ with letters, in either field.
+        for token in [0u128, 1, 2, 3, 1004 + 27] {
+            assert_eq!(
+                unpack(&dx(token, w9), &mut NoHashes),
+                Err(Error::InvalidPayload)
+            );
+            assert_eq!(
+                unpack(&dx(w9, token), &mut NoHashes),
+                Err(Error::InvalidPayload)
+            );
+        }
     }
 
     #[test]

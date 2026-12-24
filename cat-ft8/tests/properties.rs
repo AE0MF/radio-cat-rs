@@ -20,7 +20,8 @@
 //!    payload that unpacks to text without an unresolved hash packs back to
 //!    the same bits, except in the non-canonical cases named in
 //!    [`non_canonical`] (bit patterns that `pack` never produces but that
-//!    unpack to the same text as a canonical one).
+//!    unpack to the same text as a canonical one). Payloads with a field
+//!    value no message defines ([`undefined`]) must not unpack at all.
 
 use std::collections::BTreeMap;
 
@@ -28,6 +29,7 @@ use cat_ft8::message::{
     hash22, pack, unpack, CallHashes, CallTable, MessageType, Payload, MAX22, MAXGRID4, NTOKENS,
     STD_CALLS,
 };
+use cat_ft8::Error;
 
 /// splitmix64: a small seeded generator, so the tests need no dependency.
 struct Rng(u64);
@@ -282,21 +284,8 @@ fn non_canonical(p: &Payload, text: &str) -> Option<&'static str> {
             if is_hash(a) && is_hash(b2) && (compound(words[0]) || compound(words[1])) {
                 return Some("two hashed calls, one compound (type 4 form)");
             }
-            if g == MAXGRID4 + 3 {
+            if g == MAXGRID4 + 3 && r == 0 {
                 return Some("reserved RR73 value (sent as locator RR73)");
-            }
-            if r == 1 && (MAXGRID4 + 1..=MAXGRID4 + 4).contains(&g) {
-                return Some("R with blank/RRR/RR73/73");
-            }
-            if g > MAXGRID4 + 105 {
-                return Some("report beyond -50..+50 (shown wrapped)");
-            }
-            None
-        }
-        MessageType::DXpedition => {
-            let (a, b2) = (field(49, 28), field(21, 28));
-            if (!is_call(a) && !is_hash(a)) || (!is_call(b2) && !is_hash(b2)) {
-                return Some("token in a DXpedition call field");
             }
             None
         }
@@ -363,6 +352,33 @@ fn non_canonical(p: &Payload, text: &str) -> Option<&'static str> {
                 _ if raw.ends_with(' ') => Some("free text with trailing spaces"),
                 _ => None,
             }
+        }
+        _ => None,
+    }
+}
+
+/// Field values no message defines, which `unpack` must reject. Returns
+/// the specific reason, or `None` if the payload may unpack.
+fn undefined(p: &Payload) -> Option<&'static str> {
+    let b = p.bits();
+    let field = |from_end: u32, width: u32| ((b >> from_end) & ((1u128 << width) - 1)) as u32;
+    let is_token = |c28: u32| c28 < NTOKENS;
+    match p.message_type() {
+        MessageType::Standard | MessageType::EuVhfPortable => {
+            let (r, g) = (field(18, 1), field(3, 15));
+            if g > MAXGRID4 + 105 {
+                return Some("report beyond -50..+50");
+            }
+            if r == 1 && (MAXGRID4 + 1..=MAXGRID4 + 4).contains(&g) {
+                return Some("R with blank/RRR/RR73/73");
+            }
+            None
+        }
+        MessageType::DXpedition => {
+            if is_token(field(49, 28)) || is_token(field(21, 28)) {
+                return Some("token in a DXpedition call field");
+            }
+            None
         }
         _ => None,
     }
@@ -451,6 +467,7 @@ fn payload_fuzz() {
     let mut unresolved = 0usize;
     let mut exact_by_type: BTreeMap<String, usize> = BTreeMap::new();
     let mut reasons: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut rejected: BTreeMap<&str, usize> = BTreeMap::new();
     let mut errors: BTreeMap<String, usize> = BTreeMap::new();
     for k in 0..200_000u32 {
         // Half uniform 77-bit payloads (hashes there are unknown to the
@@ -465,6 +482,12 @@ fn payload_fuzz() {
         let mut t: CallTable<8> = CallTable::new();
         for c in &calls {
             t.remember(c);
+        }
+        if let Some(reason) = undefined(&p) {
+            let got = unpack(&p, &mut t);
+            assert_eq!(got, Err(Error::InvalidPayload), "{bits:077b}: {reason}");
+            *rejected.entry(reason).or_default() += 1;
+            continue;
         }
         let text = match unpack(&p, &mut t) {
             Ok(text) => text,
@@ -500,7 +523,21 @@ fn payload_fuzz() {
     println!("fuzz: {ok} unpacked ({exact} exact repack, {unresolved} with unresolved hashes)");
     println!("exact repack by type: {exact_by_type:?}");
     println!("non-canonical: {reasons:?}");
+    println!("rejected as undefined: {rejected:?}");
     println!("unpack errors: {errors:?}");
+    // Every class of undefined value is met, and rejected (the R bit with
+    // the four tail values is rare in random bits; the message module's
+    // unit tests try each one).
+    for reason in [
+        "report beyond -50..+50",
+        "R with blank/RRR/RR73/73",
+        "token in a DXpedition call field",
+    ] {
+        assert!(
+            rejected.get(reason).copied().unwrap_or(0) >= 1,
+            "{rejected:?}"
+        );
+    }
     // Every supported type, hashed ones included, reaches the repack check.
     for t in ["0.0", "0.1", "0.5", "1", "2", "4", "5"] {
         assert!(
