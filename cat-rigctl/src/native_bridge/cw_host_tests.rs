@@ -998,6 +998,19 @@ fn after_a_poisoned_lock_the_pump_still_stops_the_keyer() {
 #[cfg(target_os = "linux")]
 #[monoio::test(driver = "legacy", timer_enabled = true)]
 async fn a_stopped_server_releases_its_ports() {
+    stopped_server_releases_its_ports().await;
+}
+
+/// On io_uring a dropped socket is closed by a queued op: the same must
+/// hold there.
+#[cfg(target_os = "linux")]
+#[monoio::test(driver = "uring", timer_enabled = true)]
+async fn a_stopped_server_releases_its_ports_on_io_uring() {
+    stopped_server_releases_its_ports().await;
+}
+
+#[cfg(target_os = "linux")]
+async fn stopped_server_releases_its_ports() {
     use cat_framework::{CommandDefinition, CommandForm, CommandOperation, CommandTable};
     use cat_transport_core::test_support::ScriptedCatSession;
 
@@ -1063,17 +1076,11 @@ async fn a_stopped_server_releases_its_ports() {
     stopper.join().unwrap();
     assert!(result.is_ok(), "{result:?}");
 
-    // A server started again on the same ports must be able to bind them.
+    // A server started again on the same ports must be able to bind them,
+    // as soon as this returns (a caller may drop its runtime next).
     for port in [console, raw] {
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        loop {
-            match std::net::TcpListener::bind(("127.0.0.1", port)) {
-                Ok(_) => break,
-                Err(e) if std::time::Instant::now() >= deadline => {
-                    panic!("port {port} still bound after the stop: {e}")
-                }
-                Err(_) => monoio::time::sleep(Duration::from_millis(20)).await,
-            }
+        if let Err(e) = std::net::TcpListener::bind(("127.0.0.1", port)) {
+            panic!("port {port} still bound after the stop: {e}");
         }
     }
 }

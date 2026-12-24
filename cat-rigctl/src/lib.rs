@@ -548,7 +548,13 @@ where
     // error (or never, on the happy path) -- wait for the first one to end,
     // and propagate whatever it returned (already logged above on the
     // `Err` path) instead of hardcoding `Ok(())` regardless of outcome.
-    let (result, _index, _remaining) = futures::future::select_all(tasks).await;
+    let (result, _index, remaining) = futures::future::select_all(tasks).await;
+    // Close the listeners still waiting. On io_uring a dropped socket is
+    // closed by a queued op that is only submitted when the runtime next
+    // turns, so turn it once: the ports are free when this returns, even if
+    // the caller drops the runtime straight after.
+    drop(remaining);
+    monoio::time::sleep(std::time::Duration::from_millis(1)).await;
     // The server is ending. Stop any CW send and restore the radio before
     // returning, so no radio repo has to remember to (ADR 0023). The pump
     // is a task on this runtime and keeps running while this yields.
