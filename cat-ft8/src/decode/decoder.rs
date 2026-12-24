@@ -2228,7 +2228,7 @@ fn apriori_decode<S: FnMut(&Found) + ?Sized>(
         };
         match kind {
             Kind::Full => {
-                if let (Some(own), Some(other)) = (hints.own, hints.other) {
+                if let (Some(own), Some(other)) = (hints.own_call(), hints.other_call()) {
                     for p in hypothesis::full_payloads(own, other) {
                         let d = hypothesis::full_distance(llr, p);
                         if let Some(payload) = Payload::from_bits(p) {
@@ -2258,10 +2258,10 @@ fn apriori_decode<S: FnMut(&Found) + ?Sized>(
             Kind::Qso | Kind::Own | Kind::Cq => {
                 let h = match kind {
                     Kind::Qso => hints
-                        .own
-                        .zip(hints.other)
+                        .own_call()
+                        .zip(hints.other_call())
                         .map(|(a, b)| Hyp::fields(kind, a, Some(b))),
-                    Kind::Own => hints.own.map(|a| Hyp::fields(kind, a, None)),
+                    Kind::Own => hints.own_call().map(|a| Hyp::fields(kind, a, None)),
                     _ => Some(Hyp::fields(kind, super::apriori::CQ_C28, None)),
                 };
                 if let Some(h) = h {

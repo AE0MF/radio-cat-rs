@@ -23,7 +23,7 @@ mod common;
 
 use std::ops::ControlFlow;
 
-use cat_ft8::decode::apriori::{ApConfig, DecodeHints, Kind, CQ_C28};
+use cat_ft8::decode::apriori::{ApConfig, DecodeHints, Kind, C28_END, CQ_C28};
 use cat_ft8::decode::{
     Band, CandidateScratch, Decode, DecodeConfig, DecodeList, PassEvent, PassesReport, HOST_DECODES,
 };
@@ -116,7 +116,24 @@ fn with_no_kind_that_can_run_it_is_the_plain_decode() {
         full_rival: Some(-1.0),
         ..ApConfig::HOST
     };
+    // Calls beyond 28 bits (the QSO's calls with bit 28 set) are not
+    // hints, though their low 28 bits are the QSO's.
+    let wide_pairs = [[own + C28_END, other], [other, own | C28_END]];
+    let wide = DecodeHints {
+        kinds: DecodeHints::PARTY & !Kind::Cq.bit(),
+        own: Some(own + C28_END),
+        other: Some(other + 2 * C28_END),
+        pairs: &wide_pairs,
+    };
+    let narrow = DecodeHints {
+        own: Some(own),
+        other: Some(other),
+        pairs: &pairs,
+        ..wide
+    };
+    assert!(run(&s, Some((&narrow, &ApConfig::HOST))).0 != plain.0);
     for (name, h, ap) in [
+        ("calls beyond 28 bits", &wide, &ApConfig::HOST),
         ("no kind", &no_kind, &ApConfig::HOST),
         ("the pair kind with no pairs", &no_pairs, &ApConfig::HOST),
         ("every rank limit 0", &all, &no_rank),

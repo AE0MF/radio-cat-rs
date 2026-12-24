@@ -19,7 +19,7 @@
 
 #[cfg(feature = "profile")]
 use super::apriori::ApConfig;
-use super::apriori::Kind;
+use super::apriori::{DecodeHints, Kind};
 use crate::crc;
 use crate::ldpc::{self, N};
 use crate::message::{unpack, NoHashes, Payload, MAXGRID4};
@@ -233,13 +233,15 @@ const SECOND: u128 = (C28_MASK << 20) | (1 << 19);
 const I3: u128 = 7;
 
 impl Hyp {
-    /// First field `a` (and second `b`), `r1` 0, `i3` 1.
+    /// First field `a` (and second `b`), `r1` 0, `i3` 1. Each call is
+    /// taken to 28 bits (the decoder gives none wider, [`DecodeHints`]), so
+    /// that it never reaches another field.
     pub fn fields(kind: Kind, a: u32, b: Option<u32>) -> Hyp {
         let mut mask = FIRST | I3;
-        let mut value = (u128::from(a) << 49) | 1;
+        let mut value = ((u128::from(a) & C28_MASK) << 49) | 1;
         if let Some(b) = b {
             mask |= SECOND;
-            value |= u128::from(b) << 20;
+            value |= (u128::from(b) & C28_MASK) << 20;
         }
         Hyp { kind, mask, value }
     }
@@ -566,7 +568,7 @@ pub fn best_pairs(
 ) -> usize {
     let top = top.min(out.len());
     let mut n = 0;
-    for &[a, b] in pairs {
+    for &[a, b] in pairs.iter().filter(|p| DecodeHints::pair_in_range(p)) {
         let h = Hyp::fields(Kind::Pair, a, Some(b));
         let g = h.agreement(llr);
         if g < min_agree {

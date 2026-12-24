@@ -128,11 +128,17 @@ impl Kind {
 /// `c28` of a plain `CQ`.
 pub const CQ_C28: u32 = 2;
 
+/// The first value beyond a 28-bit `c28` field: hint calls at or above it
+/// are ignored ([`DecodeHints`]).
+pub const C28_END: u32 = 1 << 28;
+
 /// Hints for a-priori decoding: what the caller knows of the messages it
 /// may receive. Borrowed for one decode. A kind runs only if it is enabled
 /// and the hints it needs are given (own and other call for
 /// [`Kind::Full`] and [`Kind::Qso`], the own call for [`Kind::Own`], a
-/// pair for [`Kind::Pair`]).
+/// pair for [`Kind::Pair`]). A call of [`C28_END`] or more, which no
+/// 28-bit field holds, is not a hint: an own or other call that large is
+/// as if not given, and a pair with one is left out.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DecodeHints<'h> {
     /// The kinds the caller enables: [`Kind::bit`] of each
@@ -178,13 +184,28 @@ impl DecodeHints<'_> {
         self.kinds & k.bit() != 0
     }
 
+    /// The own call, if given and within 28 bits.
+    pub(crate) fn own_call(&self) -> Option<u32> {
+        self.own.filter(|&c| c < C28_END)
+    }
+
+    /// The other call, if given and within 28 bits.
+    pub(crate) fn other_call(&self) -> Option<u32> {
+        self.other.filter(|&c| c < C28_END)
+    }
+
+    /// Whether a pair's calls are both within 28 bits.
+    pub(crate) fn pair_in_range(pair: &[u32; 2]) -> bool {
+        pair[0] < C28_END && pair[1] < C28_END
+    }
+
     /// Whether kind `k` is enabled and has the hints it needs.
     pub(crate) fn usable(&self, k: Kind) -> bool {
         self.enabled(k)
             && match k {
-                Kind::Full | Kind::Qso => self.own.is_some() && self.other.is_some(),
-                Kind::Own => self.own.is_some(),
-                Kind::Pair => !self.pairs.is_empty(),
+                Kind::Full | Kind::Qso => self.own_call().is_some() && self.other_call().is_some(),
+                Kind::Own => self.own_call().is_some(),
+                Kind::Pair => self.pairs.iter().any(Self::pair_in_range),
                 Kind::Cq => true,
             }
     }
@@ -456,6 +477,37 @@ mod tests {
         };
         assert_eq!(h.rank_limit(&qso), 20);
         assert_eq!(h.rank_limit(&DecodeHints::default()), 0);
+    }
+
+    #[test]
+    fn calls_beyond_28_bits_are_not_hints() {
+        let a = DecodeHints::call("K1ABC").unwrap();
+        let b = DecodeHints::call("W9XYZ").unwrap();
+        let too_big = [C28_END, C28_END + a, u32::MAX];
+        for big in too_big {
+            let pairs = [[big, b], [a, big]];
+            let h = DecodeHints {
+                kinds: DecodeHints::PARTY,
+                own: Some(big),
+                other: Some(b),
+                pairs: &pairs,
+            };
+            assert!(!h.usable(Kind::Own) && !h.usable(Kind::Qso) && !h.usable(Kind::Full));
+            assert!(!h.usable(Kind::Pair) && h.usable(Kind::Cq));
+            let h = DecodeHints {
+                own: Some(a),
+                other: Some(big),
+                ..h
+            };
+            assert!(h.usable(Kind::Own) && !h.usable(Kind::Qso) && !h.usable(Kind::Full));
+        }
+        let h = DecodeHints {
+            kinds: DecodeHints::PARTY,
+            own: Some(C28_END - 1),
+            other: Some(0),
+            pairs: &[[C28_END - 1, 0]],
+        };
+        assert!(h.usable(Kind::Qso) && h.usable(Kind::Pair));
     }
 
     #[test]
