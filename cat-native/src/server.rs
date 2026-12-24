@@ -264,24 +264,60 @@ const PUMP_INTERVAL: Duration = Duration::from_millis(30);
 pub fn serve<H: RadioHost>(listener: TcpListener, host: Arc<H>) -> std::io::Result<()> {
     loop {
         let (stream, peer) = listener.accept()?;
-        let host = Arc::clone(&host);
-        let id = ConsoleId::next();
-        std::thread::spawn(move || {
-            // A guard rather than a call at each exit: `serve_one` returns
-            // early on several error paths, and a leaked count would leave
-            // the radio polled at display rate forever -- or, worse, a CW
-            // arm held by a console that is no longer there.
-            struct Attached<'a, H: RadioHost>(&'a H, ConsoleId);
-            impl<H: RadioHost> Drop for Attached<'_, H> {
-                fn drop(&mut self) {
-                    self.0.console_detached_as(self.1);
-                }
-            }
-            host.console_attached_as(id, peer);
-            let _guard = Attached(host.as_ref(), id);
-            let _ = serve_one(stream, Arc::clone(&host), id);
-        });
+        spawn_console(stream, peer, &host);
     }
+}
+
+/// How often [`serve_until`] checks whether to stop.
+const STOP_POLL: Duration = Duration::from_millis(50);
+
+/// [`serve`], until `stopped` returns `true`; then the listener is closed
+/// and `Ok(())` returned, so the port can be bound again at once. Consoles
+/// already connected keep their own threads until they disconnect.
+///
+/// The listener is polled (non-blocking, every [`STOP_POLL`]): a blocking
+/// `accept` can't be interrupted from another thread, and a server that
+/// can't let go of its port can't be restarted on it.
+pub fn serve_until<H: RadioHost>(
+    listener: TcpListener,
+    host: Arc<H>,
+    stopped: impl Fn() -> bool,
+) -> std::io::Result<()> {
+    listener.set_nonblocking(true)?;
+    while !stopped() {
+        match listener.accept() {
+            Ok((stream, peer)) => {
+                // Some platforms hand the listener's non-blocking mode on.
+                stream.set_nonblocking(false)?;
+                spawn_console(stream, peer, &host);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(STOP_POLL),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// One console on its own thread.
+fn spawn_console<H: RadioHost>(stream: TcpStream, peer: SocketAddr, host: &Arc<H>) {
+    let host = Arc::clone(host);
+    let id = ConsoleId::next();
+    std::thread::spawn(move || {
+        // A guard rather than a call at each exit: `serve_one` returns
+        // early on several error paths, and a leaked count would leave
+        // the radio polled at display rate forever -- or, worse, a CW
+        // arm held by a console that is no longer there.
+        struct Attached<'a, H: RadioHost>(&'a H, ConsoleId);
+        impl<H: RadioHost> Drop for Attached<'_, H> {
+            fn drop(&mut self) {
+                self.0.console_detached_as(self.1);
+            }
+        }
+        host.console_attached_as(id, peer);
+        let _guard = Attached(host.as_ref(), id);
+        let _ = serve_one(stream, Arc::clone(&host), id);
+    });
 }
 
 /// Bind and serve. Convenience for the common case.

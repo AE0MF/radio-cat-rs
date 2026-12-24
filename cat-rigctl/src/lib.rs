@@ -425,7 +425,11 @@ where
     let serving_consoles = native_shared.is_some();
     let cw_shared = native_shared.clone();
 
-    let mut tasks = Vec::new();
+    // Owned here, not spawned: when `run` returns, the listeners still
+    // waiting are dropped with this vec and their ports closed, so a server
+    // started again on the same ports can bind them. (A spawned task would
+    // outlive the return and keep its listener open.)
+    let mut tasks: Vec<futures::future::LocalBoxFuture<'static, io::Result<()>>> = Vec::new();
     let bind = config.listen_addr();
 
     if let Some(port) = config.raw_tcp_port {
@@ -434,7 +438,7 @@ where
         // Silent while a console holds the CW arm (ADR 0023).
         let handle = raw_cat_handle(&handle, native_shared.as_ref());
         let registry = Rc::new(RefCell::new(ClientRegistry::new()));
-        tasks.push(monoio::spawn(async move {
+        tasks.push(Box::pin(async move {
             let result = cat_server::tcp::serve(listener, handle, registry).await;
             if let Err(e) = &result {
                 error!("Raw CAT TCP listener on {bind}:{port} failed: {e}");
@@ -449,7 +453,7 @@ where
         // Silent while a console holds the CW arm (ADR 0023).
         let handle = raw_cat_handle(&handle, native_shared.as_ref());
         let registry = Rc::new(RefCell::new(ClientRegistry::new()));
-        tasks.push(monoio::spawn(async move {
+        tasks.push(Box::pin(async move {
             let result = cat_server::udp::serve(socket, handle, registry).await;
             if let Err(e) = &result {
                 error!("Raw CAT UDP listener on {bind}:{port} failed: {e}");
@@ -468,7 +472,7 @@ where
         // Only when a cache exists to read: a server bound for rigctl
         // alone has nothing polling, and must go to the radio.
         let cache = native_shared.clone();
-        tasks.push(monoio::spawn(async move {
+        tasks.push(Box::pin(async move {
             let result = match cache {
                 Some(shared) => {
                     // Gated too: no rigctl `T 1` while a console holds the
@@ -499,8 +503,11 @@ where
         let port = config.native_port.expect("shared implies a port");
         let listener = std::net::TcpListener::bind((bind, port))?;
         info!("Console protocol listener bound on {bind}:{port}");
+        // Polls the stop handle, so the port is released when the server
+        // stops.
+        let stop = config.stop.clone();
         std::thread::spawn(move || {
-            if let Err(e) = cat_native::serve(listener, shared) {
+            if let Err(e) = cat_native::serve_until(listener, shared, || stop.is_stopped()) {
                 error!("Console protocol listener on {bind}:{port} failed: {e}");
             }
         });
@@ -529,7 +536,7 @@ where
     // The stop handle ends the wait below like a listener would, so a
     // stop takes the same restore-and-return path as any other exit.
     let stop = config.stop.clone();
-    tasks.push(monoio::spawn(async move {
+    tasks.push(Box::pin(async move {
         while !stop.is_stopped() {
             monoio::time::sleep(STOP_POLL).await;
         }
@@ -663,8 +670,9 @@ where
         info!("Console protocol listener bound on {bind}:{port}");
         let done_tx = done_tx.clone();
         listener_count += 1;
+        let stop = config.stop.clone();
         thread::spawn(move || {
-            let result = cat_native::serve(listener, shared);
+            let result = cat_native::serve_until(listener, shared, || stop.is_stopped());
             if let Err(e) = &result {
                 error!("Console protocol listener on {bind}:{port} failed: {e}");
             }
@@ -885,7 +893,7 @@ mod tests {
     // test binary risks a double-close hitting an unrelated fd reused by a
     // concurrently-running test -- not safely deterministic here. So this
     // test instead locks in the exact propagation mechanism `run()`
-    // depends on (a `monoio::spawn`ed task returning `io::Result<()>`,
+    // depends on (a listener future returning `io::Result<()>`,
     // awaited through `futures::future::select_all`) using a single
     // synthetic failing task shaped like a real listener task,
     // deterministically (no race: only one task in the vec) -- a future
@@ -893,8 +901,8 @@ mod tests {
     // would be caught here.
     #[monoio::test(driver = "legacy")]
     async fn select_all_over_a_failing_listener_task_propagates_its_error() {
-        let failing_task: monoio::task::JoinHandle<io::Result<()>> =
-            monoio::spawn(async { Err(io::Error::other("simulated post-bind listener failure")) });
+        let failing_task: futures::future::LocalBoxFuture<'static, io::Result<()>> =
+            Box::pin(async { Err(io::Error::other("simulated post-bind listener failure")) });
 
         let (result, index, remaining) = futures::future::select_all(vec![failing_task]).await;
 

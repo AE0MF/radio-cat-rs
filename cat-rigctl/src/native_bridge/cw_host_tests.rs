@@ -994,3 +994,86 @@ fn after_a_poisoned_lock_the_pump_still_stops_the_keyer() {
     rig.cycles(2);
     assert_eq!(stops(&rig), 2, "{:?}", rig.radio.log);
 }
+
+#[cfg(target_os = "linux")]
+#[monoio::test(driver = "legacy", timer_enabled = true)]
+async fn a_stopped_server_releases_its_ports() {
+    use cat_framework::{CommandDefinition, CommandForm, CommandOperation, CommandTable};
+    use cat_transport_core::test_support::ScriptedCatSession;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Id {
+        Frequency,
+    }
+    static DEFINITIONS: &[CommandDefinition<Id>] = &[CommandDefinition {
+        id: Id::Frequency,
+        code: "FA",
+        name: "Frequency",
+        description: "Test frequency",
+        query_forms: &[CommandForm::fixed(CommandOperation::Query, 0)],
+        set_forms: &[CommandForm::fixed(CommandOperation::Set, 9)],
+        action_forms: &[],
+        response_forms: &[],
+        readable: true,
+        writable: true,
+    }];
+    static TABLE: CommandTable<Id> = CommandTable::new(DEFINITIONS);
+
+    let free = || {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    };
+    let (console, raw) = (free(), free());
+    let shared = NativeShared::new(&CW_RADIO);
+    let stop = crate::StopHandle::default();
+    let config = crate::ServerConfig {
+        native_port: Some(console),
+        raw_tcp_port: Some(raw),
+        stop: stop.clone(),
+        ..crate::ServerConfig::default()
+    };
+
+    // Stop once both listeners answer.
+    let stopper = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        for port in [console, raw] {
+            while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "port {port} never answered"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        stop.stop();
+    });
+
+    let result = crate::run_with_native(
+        ScriptedCatSession::new(),
+        &TABLE,
+        config,
+        |_session| Hamlib::default(),
+        move |_session| Fake::new(true),
+        Some(Arc::clone(&shared)),
+    )
+    .await;
+    stopper.join().unwrap();
+    assert!(result.is_ok(), "{result:?}");
+
+    // A server started again on the same ports must be able to bind them.
+    for port in [console, raw] {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            match std::net::TcpListener::bind(("127.0.0.1", port)) {
+                Ok(_) => break,
+                Err(e) if std::time::Instant::now() >= deadline => {
+                    panic!("port {port} still bound after the stop: {e}")
+                }
+                Err(_) => monoio::time::sleep(Duration::from_millis(20)).await,
+            }
+        }
+    }
+}
