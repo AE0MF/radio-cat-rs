@@ -205,7 +205,7 @@ architect's spec (only `monoio` is called out for target-gating).
 
 Per the one-task-at-a-time workflow (`.claude/agents/cat_transport.md`),
 no further crates started. `cat-transport-tcp`/`cat-transport-udp` (Task
-4a/4b) are separate later tasks, gated on architect/user review of this
+4a/4b) are separate later tasks, waiting on architect/user review of this
 task first. Nothing committed, per this session's standing rule.
 
 Note: this repo's convention (established by `planning/architect/findings.md`
@@ -402,7 +402,7 @@ underneath `cat-transport-core`; no other local crate (`cat-transport-serial`,
 ### Status: STOPPING here
 
 Per the one-task-at-a-time workflow, no further crates started.
-`cat-transport-udp` (Task 4b) is a separate later task, gated on
+`cat-transport-udp` (Task 4b) is a separate later task, waiting on
 architect/user review of this task first. Nothing committed, per this
 session's standing rule.
 
@@ -778,7 +778,7 @@ matches `.claude/agents/cat_transport.md`'s dependency rule exactly.
 ### Status: STOPPING here
 
 Per the one-task-at-a-time workflow, no further crates started. Task 5
-(`cat-server`) is a separate agent's later task, gated on architect/user
+(`cat-server`) is a separate agent's later task, waiting on architect/user
 review of this task first. Nothing committed, per this session's standing
 rule. `ts570d`/`ft991a` untouched, `cat-transport-tcp` untouched.
 
@@ -1230,11 +1230,11 @@ windows-sys = { version = "0.59", features = [
 ] }
 ```
 
-Version `0.59` is exactly what the task brief specified, empirically
+Version `0.59` is exactly what the task description specified, empirically
 confirmed real/resolvable (see `task_plan.md`'s Task 7 section — `cargo
 check` actually resolved and downloaded `windows-sys v0.59.0`, log line
 "Adding windows-sys v0.59.0 (available: v0.61.2)"). `Win32_Security` is an
-addition beyond the task brief's literal three-feature list — mechanically
+addition beyond the task description's literal three-feature list — mechanically
 required for `CreateFileW`'s own `windows-sys` binding to exist at all
 (confirmed by source inspection and by an empirical remove/re-add
 experiment, both logged in `findings.md`). `Win32_System_IO` deliberately
@@ -1279,7 +1279,7 @@ $ cargo check --target x86_64-pc-windows-gnu -p cat-transport-serial
 ```
 
 Clean. No Windows toolchain/linker was invoked or needed — `cargo check`
-stops before the link step, as the task brief anticipated ("a cargo
+stops before the link step, as the task description anticipated ("a cargo
 check cross-compile, not a link/run").
 
 ```
@@ -1380,7 +1380,7 @@ signature, identical body, in `windows.rs`.
    bar could not be met without, contrary to what the ADR's prose assumed
    was already true post-Task-6.
 2. Added `Win32_Security` to the `windows-sys` feature list, beyond the
-   task brief's literal three — mechanically required for `CreateFileW`'s
+   task description's literal three — mechanically required for `CreateFileW`'s
    binding to exist in `windows-sys` at all.
 3. Extracted `baud.rs`/`timeouts.rs` as new shared, ungated modules
    (mirroring Task 6's `config.rs` precedent) rather than duplicating
@@ -1401,7 +1401,7 @@ signature, identical body, in `windows.rs`.
 None of these reach into Task 8's scope (`Transport`/`ModemControlLines`/
 worker thread) — all are either mechanical prerequisites for this task's
 own stated verification bar, or judgment calls explicitly invited by the
-task brief's own wording ("your call", "use your judgment").
+task description's own wording ("your call", "use your judgment").
 
 ### Not fixed, flagged for the architect (out of this task's scope)
 
@@ -1602,7 +1602,7 @@ failed: `error[E0432]: unresolved imports ... no ReadFile in
 Win32::Storage::FileSystem` / `no WriteFile in Win32::Storage::FileSystem`.
 Investigated the same way Task 7 investigated `CreateFileW`/`Win32_Security`
 — grepped the actually-resolved `windows-sys` 0.59.0 source (now present in
-the local registry cache at `~/.cargo/registry/src/index.crates.io-.../
+the local Cargo registry cache at `index.crates.io-.../
 windows-sys-0.59.0/src/Windows/Win32/Storage/FileSystem/mod.rs`) directly,
 rather than guessing:
 

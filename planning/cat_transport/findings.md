@@ -40,7 +40,7 @@
 ## `SetCommTimeouts`) — 2026-07-19
 
 - **`io_uring.rs`/`lib.rs` were not actually Linux-gated post-Task-6**,
-  contrary to what both the task brief and ADR 0004 §2's own prose assumed
+  contrary to what both the task description and ADR 0004 §2's own prose assumed
   ("`cat-transport-serial` gains a `#[cfg(target_os = "windows")] mod
   windows;` alongside the existing `#[cfg(target_os = "linux")] mod
   io_uring;`"). Reading `lib.rs` showed `pub mod io_uring;`/`pub use
@@ -64,7 +64,7 @@
   method names (none exist). Required hand-rolling the documented
   `winbase.h` bit layout in a private `dcb_bits` submodule.
 - **`CreateFileW`'s generated `windows-sys` binding requires the
-  `Win32_Security` feature**, not just the three features the task brief
+  `Win32_Security` feature**, not just the three features the task description
   literally listed (`Win32_Foundation`/`Win32_Storage_FileSystem`/
   `Win32_Devices_Communication`) — because `lpSecurityAttributes`'s type
   (`SECURITY_ATTRIBUTES`) is defined under `Win32_Security`, and
@@ -92,11 +92,11 @@
   0.59 (a raw pointer is `!Send` by default), not merely documentation, as
   it would have been against 0.52's `isize`-typed `HANDLE`.
 - `windows-sys = "0.59"` (the exact version literally specified in the task
-  brief) is confirmed real and resolvable: `cargo check --target
+  description) is confirmed real and resolvable: `cargo check --target
   x86_64-pc-windows-gnu -p cat-transport-serial` actually downloaded
   `windows-sys v0.59.0` from crates.io during this task (log line: "Adding
   windows-sys v0.59.0 (available: v0.61.2)"). Not merely assumed from the
-  task brief's wording.
+  task description's wording.
 - **Residual, not fixed (out of this task's file scope)**:
   `cargo clippy --target x86_64-pc-windows-gnu -p cat-transport-serial
   --all-targets` (as opposed to the task's actual "Done when" bar, plain

@@ -548,7 +548,7 @@ current module structure.
 ### Key finding that reshaped step 1-3 before any code was written: the
 ### module gating this task was told to "mirror" did not actually exist yet
 
-The task brief (and ADR 0004 §2's own prose, "`cat-transport-serial` gains
+The task description (and ADR 0004 §2's own prose, "`cat-transport-serial` gains
 a `#[cfg(target_os = "windows")] mod windows;` alongside the existing
 `#[cfg(target_os = "linux")] mod io_uring;`") both describe `mod io_uring;`
 as already being Linux-gated post-Task-6. Reading the actual post-Task-6
@@ -606,7 +606,7 @@ resolvable version, empirically confirmed, not assumed.
 
 Before writing `windows.rs`, grepped the locally-cached `windows-sys`
 0.52.0 and 0.48.0 sources
-(`~/.cargo/registry/src/.../windows-sys-0.52.0/src/Windows/Win32/...`) for
+(the local Cargo registry's `windows-sys-0.52.0/src/Windows/Win32/...`) for
 the exact generated signatures of every Win32 function/type this task
 needs (`CreateFileW`, `GetCommState`/`SetCommState`, `SetCommTimeouts`,
 `DCB`, `COMMTIMEOUTS`, the `DCB_PARITY`/`DCB_STOP_BITS`/
@@ -629,7 +629,7 @@ that investigation materially shaped the implementation:
    out at the bit-layout level.
 2. **`CreateFileW`'s own generated binding requires the `Win32_Security`
    feature**, not just `Win32_Foundation`/`Win32_Storage_FileSystem` as
-   literally listed in the task brief — confirmed twice: (a) by grepping
+   literally listed in the task description — confirmed twice: (a) by grepping
    the vendored source directly (`#[cfg(all(feature = "Win32_Foundation",
    feature = "Win32_Security"))]` immediately precedes the generated
    `CreateFileW` binding, because its `lpSecurityAttributes` parameter's
@@ -666,7 +666,7 @@ argument (a literal `0`), pointing directly at the one call site relying on
 instead. This incidentally makes `RawHandle`'s `unsafe impl Send`
 *genuinely* load-bearing for the compiler on the version actually in use —
 `*mut c_void` is `!Send` by default (unlike `isize`, which was already
-`Send` on its own), so the manual `unsafe impl Send` this task's brief
+`Send` on its own), so the manual `unsafe impl Send` this task's description
 asked for is not just documentation here, it's the only thing that will
 let a Task-8-era worker thread actually take ownership of a `SerialPort`.
 

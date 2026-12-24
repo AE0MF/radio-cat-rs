@@ -105,7 +105,7 @@ amendment nor the `ft991a` manifest update propagated to CI.
 ### 5. Microsoft licence — ADR 0012 caveat 2 stays open, and is the user's call
 
 `cargo-xwin` downloaded ~1.1 GB of Microsoft CRT and Windows SDK components
-into `~/.cache/cargo-xwin` **with no interactive licence prompt**. The tool
+into its own cache directory **with no interactive licence prompt**. The tool
 will not force the decision.
 
 Scope is narrower than the ADR first assumed: **CI does not use `xwin` at

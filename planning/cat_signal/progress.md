@@ -21,7 +21,7 @@ existing file was edited except `Cargo.toml` (one member line) and
 ### Verification
 
 - `cargo test --workspace`: **655 passed, 0 failed, 2 ignored.** (The 572
-  baseline in the brief predates concurrent work in `cat-ui*` and
+  baseline in the task description predates concurrent work in `cat-ui*` and
   `cat-transport-rfc2217`; `cat-signal-audio` contributes 42 — 26 lib, 15
   integration, 1 doctest.)
 - `cargo clippy --workspace --all-targets -- -D warnings`: clean **except**
@@ -83,7 +83,7 @@ already there.
 ### Verification
 
 - `cargo test --workspace`: **687 passed, 0 failed, 2 ignored.** (Baseline
-  in the brief was 658; `cat-signal-audio` contributes +17 of the increase,
+  in the task description was 658; `cat-signal-audio` contributes +17 of the increase,
   the rest is other agents' concurrent work in `cat-ui*`.)
 - `cargo test -p cat-signal-audio --features device`: **48 lib + 15
   acc2_wire + 7 sound_card + 2 doc = 72 passed, 0 failed.** Default build:
