@@ -1351,3 +1351,255 @@ async fn stopped_server_leaves_nothing_talking_to_the_radio() {
         "the session (the port) outlived the server"
     );
 }
+
+/// The same on Windows: its server is OS threads, not runtime tasks, and
+/// `run_with_native` blocks until they are done.
+#[cfg(target_os = "windows")]
+#[test]
+fn a_stopped_server_leaves_nothing_talking_to_the_radio_on_windows() {
+    use std::io::Write;
+    use std::sync::Mutex;
+
+    use cat_framework::{
+        CommandDefinition, CommandForm, CommandOperation, CommandTable, ResponseDisposition,
+    };
+    use cat_transport_core::{CatSession, TransportError};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Id {
+        Transmit,
+    }
+    static DEFINITIONS: &[CommandDefinition<Id>] = &[CommandDefinition {
+        id: Id::Transmit,
+        code: "TX",
+        name: "Transmit",
+        description: "Test transmit",
+        query_forms: &[CommandForm::fixed(CommandOperation::Query, 0)],
+        set_forms: &[CommandForm::fixed(CommandOperation::Set, 1)],
+        action_forms: &[],
+        response_forms: &[],
+        readable: true,
+        writable: true,
+    }];
+    static TABLE: CommandTable<Id> = CommandTable::new(DEFINITIONS);
+
+    /// The radio: every request it is sent, and whether the server had
+    /// returned by then.
+    #[derive(Default)]
+    struct Line {
+        log: Mutex<Vec<(String, bool)>>,
+        returned: AtomicBool,
+        dropped: AtomicBool,
+    }
+    struct Radio(Arc<Line>);
+    impl Drop for Radio {
+        fn drop(&mut self) {
+            self.0.dropped.store(true, Ordering::SeqCst);
+        }
+    }
+    #[async_trait(?Send)]
+    impl CatSession for Radio {
+        type Error = TransportError;
+        async fn execute(
+            &mut self,
+            request: &[u8],
+            response: &mut Vec<u8>,
+        ) -> Result<ResponseDisposition, Self::Error> {
+            let text = String::from_utf8_lossy(request).into_owned();
+            self.0
+                .log
+                .lock()
+                .unwrap()
+                .push((text.clone(), self.0.returned.load(Ordering::SeqCst)));
+            if text == "TX;" {
+                response.extend_from_slice(b"TX0;");
+                Ok(ResponseDisposition::ResponseWritten)
+            } else {
+                Ok(ResponseDisposition::NoResponse)
+            }
+        }
+    }
+
+    /// A console radio that polls `TX;` through the broker.
+    struct Poller(cat_server::BrokerCatSession);
+    #[async_trait(?Send)]
+    impl NativeRadio for Poller {
+        async fn state(&mut self) -> Option<RadioState> {
+            let mut reply = Vec::new();
+            CatSession::execute(&mut self.0, b"TX;", &mut reply)
+                .await
+                .ok()?;
+            None
+        }
+        async fn apply(&mut self, _command: &Command) -> Result<(), String> {
+            Err("not in this test".into())
+        }
+    }
+
+    let free = || {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    };
+    let (console, raw, rigctl) = (free(), free(), free());
+    let line = Arc::new(Line::default());
+    let shared = NativeShared::new(&CW_RADIO);
+    let stop = crate::StopHandle::default();
+    let config = crate::ServerConfig {
+        native_port: Some(console),
+        raw_tcp_port: Some(raw),
+        rigctl_port: Some(rigctl),
+        stop: stop.clone(),
+        ..crate::ServerConfig::default()
+    };
+
+    // A raw client connects and stays connected; once the server is
+    // polling, stop it; after the stop, the client writes. Whatever goes
+    // wrong in it, it stops the server, so a failure fails, never hangs.
+    let (stopped_tx, stopped_rx) = std::sync::mpsc::channel::<()>();
+    let polled = Arc::clone(&line);
+
+    // Two more clients, served and then idle across the stop: a raw one
+    // and a rigctl one. Each must see its connection closed by the stop
+    // (end of file, or an error), not silence.
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
+    let idle = |port: u16, hello: Vec<u8>, ready: std::sync::mpsc::Sender<()>| {
+        std::thread::spawn(move || -> Result<(), String> {
+            use std::io::Read;
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let mut conn = loop {
+                if let Ok(c) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+                    break c;
+                }
+                if std::time::Instant::now() > deadline {
+                    let _ = ready.send(());
+                    return Err(format!("port {port} never answered"));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            conn.set_read_timeout(Some(Duration::from_secs(3)))
+                .map_err(|e| e.to_string())?;
+            // Served: an answer comes back.
+            let mut buf = [0u8; 64];
+            let served = conn.write_all(&hello).and_then(|()| conn.read(&mut buf));
+            let _ = ready.send(());
+            if !matches!(served, Ok(n) if n > 0) {
+                return Err(format!("port {port}: not served: {served:?}"));
+            }
+            // Then nothing from this side: the stop has to end it.
+            match conn.read(&mut buf) {
+                Ok(0) => Ok(()),
+                Err(e)
+                    if !matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    Ok(())
+                }
+                Ok(n) => Err(format!("port {port}: {n} unexpected bytes")),
+                Err(e) => Err(format!(
+                    "port {port}: still open and silent after the stop ({e})"
+                )),
+            }
+        })
+    };
+    let idle_raw = idle(
+        raw,
+        [&3u32.to_be_bytes()[..], b"TX;"].concat(),
+        ready_tx.clone(),
+    );
+    let idle_rigctl = idle(rigctl, b"f\n".to_vec(), ready_tx);
+    let client = std::thread::spawn(move || {
+        struct StopOnExit(crate::StopHandle);
+        impl Drop for StopOnExit {
+            fn drop(&mut self) {
+                self.0.stop();
+            }
+        }
+        let stopper = StopOnExit(stop);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut conn = loop {
+            if let Ok(c) = std::net::TcpStream::connect(("127.0.0.1", raw)) {
+                break c;
+            }
+            if std::time::Instant::now() > deadline {
+                return Err("raw port never answered".to_string());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        // A real exchange, so the connection is served, not just queued.
+        use std::io::Read;
+        // Raw CAT frames: a 4-byte big-endian length, then the bytes.
+        let frame = |b: &[u8]| [&(b.len() as u32).to_be_bytes()[..], b].concat();
+        conn.write_all(&frame(b"TX;")).map_err(|e| e.to_string())?;
+        conn.set_read_timeout(Some(Duration::from_secs(2)))
+            .map_err(|e| e.to_string())?;
+        let mut len = [0u8; 4];
+        conn.read_exact(&mut len)
+            .map_err(|e| format!("raw read: {e}"))?;
+        let mut reply = vec![0u8; u32::from_be_bytes(len) as usize];
+        conn.read_exact(&mut reply)
+            .map_err(|e| format!("raw read: {e}"))?;
+        let reply = String::from_utf8_lossy(&reply).into_owned();
+        while !polled.log.lock().unwrap().iter().any(|(c, _)| c == "TX;") {
+            if std::time::Instant::now() > deadline {
+                return Err("never polled".to_string());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // The idle clients are served before the stop.
+        for _ in 0..2 {
+            let _ = ready_rx.recv_timeout(Duration::from_secs(5));
+        }
+        drop(stopper);
+        let _ = stopped_rx.recv();
+        let _ = conn.write_all(&frame(b"TX1;"));
+        std::thread::sleep(Duration::from_millis(300));
+        Ok(reply)
+    });
+
+    let result = crate::run_with_native(
+        Radio(Arc::clone(&line)),
+        &TABLE,
+        config,
+        |_session| Hamlib::default(),
+        Poller,
+        Some(Arc::clone(&shared)),
+    );
+    line.returned.store(true, Ordering::SeqCst);
+    assert!(result.is_ok(), "{result:?}");
+    let _ = stopped_tx.send(()); // the client may have ended already
+                                 // Past the pump's idle interval (ten polls of 500 ms): a pump or a
+                                 // broker thread left running would have polled by now.
+    std::thread::sleep(Duration::from_millis(6000));
+    let reply = client.join().unwrap();
+    assert_eq!(
+        reply.as_deref(),
+        Ok("TX0;"),
+        "the raw client's exchange before the stop"
+    );
+    assert_eq!(idle_raw.join().unwrap(), Ok(()), "an idle raw client");
+    assert_eq!(idle_rigctl.join().unwrap(), Ok(()), "an idle rigctl client");
+
+    let log = line.log.lock().unwrap().clone();
+    let after: Vec<_> = log
+        .iter()
+        .filter(|(_, late)| *late)
+        .map(|(c, _)| c.clone())
+        .collect();
+    assert!(
+        log.iter().any(|(c, _)| c == "TX;"),
+        "it polled while running: {log:?}"
+    );
+    assert!(
+        after.is_empty(),
+        "reached the radio after the server returned: {after:?}"
+    );
+    assert!(
+        line.dropped.load(Ordering::SeqCst),
+        "the session (the port) outlived the server"
+    );
+}

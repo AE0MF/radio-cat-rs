@@ -69,6 +69,7 @@ pub mod local_channel;
 pub use cat_native as native;
 pub mod registry;
 mod release;
+pub mod shutdown;
 #[cfg(target_os = "linux")]
 pub mod tcp;
 pub mod tcp_windows;

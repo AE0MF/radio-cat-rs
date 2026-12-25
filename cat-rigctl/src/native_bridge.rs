@@ -1209,6 +1209,38 @@ pub async fn pump<N: NativeRadio>(shared: Arc<NativeShared>, mut radio: N, inter
     }
 }
 
+/// The pump on a thread of its own (Windows): [`pump`] until `stop` says
+/// so, looked at between cycles and every [`cat_server::shutdown::POLL`] of
+/// each wait, so the end of the server never waits out an idle interval.
+/// A CW kick still ends a wait early while CW is served.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn pump_until_blocking<N: NativeRadio>(
+    shared: Arc<NativeShared>,
+    mut radio: N,
+    interval: Duration,
+    stop: impl Fn() -> bool,
+) {
+    let mut state = PumpState::default();
+    while !stop() {
+        let wait =
+            cat_server::block_on::block_on(pump_once(&shared, &mut radio, &mut state, interval));
+        let deadline = Instant::now() + wait;
+        loop {
+            if stop() {
+                return;
+            }
+            if shared.cw_serving.load(Ordering::SeqCst) && shared.take_kick() {
+                break;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            std::thread::sleep(left.min(cat_server::shutdown::POLL));
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 async fn pump_sleep(shared: &NativeShared, wait: Duration) {
     if !shared.cw_serving.load(Ordering::SeqCst) {

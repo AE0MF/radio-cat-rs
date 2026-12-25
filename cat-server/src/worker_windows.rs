@@ -128,20 +128,40 @@ where
     /// job queue is drained. Blocking -- run this on a dedicated thread.
     pub fn run(mut self) {
         while let Ok(job) = self.receiver.recv() {
-            let wire = match job.work {
-                Work::Wire(payload) => outcome_to_wire(block_on(self.broker.dispatch(&payload))),
-                // Runs here, on the worker thread, between whatever wire
-                // jobs precede and follow it in the queue -- the one
-                // service the broker sells a task. The modem-line borrow is
-                // made from the session this thread owns, for the duration
-                // of the call only (see `TaskFn`).
-                Work::Task(run) => run_task(run, self.broker.session_modem_lines()),
-            };
-            // A disconnected requester (dropped its `CompletionRx` before
-            // the reply was ready) is not an error here, mirroring
-            // `crate::broker::BrokerWorker::run`'s identical contract.
-            job.reply.send(wire);
+            self.serve(job);
         }
+    }
+
+    /// [`run`](Self::run), but also end once `stop` says so: looked at
+    /// between jobs and every [`crate::shutdown::POLL`] while idle. The job
+    /// in hand is finished first. Ending drops the worker, and with it the
+    /// session (closing the radio's port) and every job still queued, whose
+    /// submitters get `None`, as from a worker that has shut down; so does
+    /// every later submit.
+    pub fn run_until(mut self, stop: impl Fn() -> bool) {
+        while !stop() {
+            match self.receiver.recv_timeout(crate::shutdown::POLL) {
+                Ok(job) => self.serve(job),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+    }
+
+    fn serve(&mut self, job: Job) {
+        let wire = match job.work {
+            Work::Wire(payload) => outcome_to_wire(block_on(self.broker.dispatch(&payload))),
+            // Runs here, on the worker thread, between whatever wire
+            // jobs precede and follow it in the queue -- the one
+            // service the broker sells a task. The modem-line borrow is
+            // made from the session this thread owns, for the duration
+            // of the call only (see `TaskFn`).
+            Work::Task(run) => run_task(run, self.broker.session_modem_lines()),
+        };
+        // A disconnected requester (dropped its `CompletionRx` before
+        // the reply was ready) is not an error here, mirroring
+        // `crate::broker::BrokerWorker::run`'s identical contract.
+        job.reply.send(wire);
     }
 }
 
@@ -328,6 +348,31 @@ mod tests {
         script: I,
     ) -> (BrokerWorker<FakeCommand, ScriptedCatSession>, BrokerHandle) {
         build(ScriptedCatSession::with_unordered_script(script), &TABLE)
+    }
+
+    #[test]
+    fn run_until_ends_on_stop_and_nothing_reaches_the_radio_after() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        // The script allows one FA;: a second would fail the session.
+        let (worker, handle) = broker_with_script([Exchange::new("FA;", "FA00014250000;")]);
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&stop);
+        let worker = std::thread::spawn(move || worker.run_until(|| flag.load(Ordering::SeqCst)));
+        let answered = block_on(handle.submit(ClientId::from_raw(1), b"FA;".to_vec()));
+        assert_eq!(answered, Some(b"FA00014250000;".to_vec()));
+        let t = std::time::Instant::now();
+        stop.store(true, Ordering::SeqCst);
+        worker.join().expect("the worker ends, its session dropped");
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(1),
+            "{:?}",
+            t.elapsed()
+        );
+        // The handle outlives it, but nothing it sends reaches the radio.
+        assert_eq!(
+            block_on(handle.submit(ClientId::from_raw(1), b"FA;".to_vec())),
+            None
+        );
     }
 
     #[test]

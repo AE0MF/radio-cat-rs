@@ -44,6 +44,7 @@ use cat_transport_tcp::codec;
 
 use crate::block_on::block_on;
 use crate::registry::ClientRegistry;
+use crate::shutdown::{self, Shutdown, Watched};
 use crate::worker_windows::BrokerHandle;
 
 /// Accept loop. Binding is the caller's responsibility (pass an
@@ -61,6 +62,55 @@ pub fn serve(
         let registry = Arc::clone(&registry);
         thread::spawn(move || handle_connection(stream, handle, registry));
     }
+}
+
+/// [`serve`] until `stop` is triggered: then it returns `Ok`, within
+/// [`shutdown::POLL`], and every connection it accepted is closed (its
+/// client sees the close; its thread ends). The listener is put in
+/// non-blocking mode for this.
+pub fn serve_until(
+    listener: TcpListener,
+    handle: BrokerHandle,
+    registry: Arc<Mutex<ClientRegistry>>,
+    stop: Shutdown,
+) -> io::Result<()> {
+    accept_until(&listener, &stop, |stream, watched| {
+        let handle = handle.clone();
+        let registry = Arc::clone(&registry);
+        thread::spawn(move || {
+            let _watched = watched;
+            handle_connection(stream, handle, registry)
+        });
+    })
+}
+
+/// Accept from a listener until `stop`, handing each connection, already
+/// watched by `stop` and back in blocking mode, to `serve`. Also used by
+/// `cat-rigctl`'s Windows rigctl listener.
+pub fn accept_until(
+    listener: &TcpListener,
+    stop: &Shutdown,
+    mut serve: impl FnMut(TcpStream, Watched),
+) -> io::Result<()> {
+    listener.set_nonblocking(true)?;
+    while !stop.is_set() {
+        match listener.accept() {
+            Ok((stream, _peer_addr)) => {
+                // An accepted socket may inherit non-blocking mode (it does
+                // on Windows); the connection threads read blocking.
+                if stream.set_nonblocking(false).is_err() {
+                    continue;
+                }
+                if let Some(watched) = stop.watch(&stream) {
+                    serve(stream, watched);
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => thread::sleep(shutdown::POLL),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 /// Service one accepted connection until it disconnects or the broker
@@ -212,6 +262,53 @@ mod tests {
         let registry_clone = Arc::clone(&registry);
         thread::spawn(move || serve(listener, handle, registry_clone));
         (addr, registry)
+    }
+
+    #[test]
+    fn serve_until_ends_on_stop_and_closes_its_connections() {
+        let (listener, addr) = bind_loopback();
+        let (worker, handle) = build(
+            ScriptedCatSession::with_script([Exchange::new("FA;", "FA00014250000;")]),
+            &TABLE,
+        );
+        thread::spawn(move || worker.run());
+        let stop = Shutdown::new();
+        let registry = Arc::new(Mutex::new(ClientRegistry::new()));
+        let server = {
+            let stop = stop.clone();
+            thread::spawn(move || serve_until(listener, handle, registry, stop))
+        };
+        // Served before the stop, then idle across it.
+        let mut client = TcpStream::connect(addr).expect("connect failed");
+        write_raw_frame(&mut client, b"FA;");
+        assert_eq!(read_raw_frame(&mut client), b"FA00014250000;");
+
+        let t = std::time::Instant::now();
+        stop.trigger();
+        server.join().unwrap().expect("serve_until ends with Ok");
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(1),
+            "{:?}",
+            t.elapsed()
+        );
+        // The idle client sees its connection close, not silence.
+        client
+            .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+            .unwrap();
+        let mut b = [0u8; 1];
+        match client.read(&mut b) {
+            Ok(0) => {}
+            Err(e) => assert!(
+                !matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ),
+                "the client waited out its timeout: {e:?}"
+            ),
+            Ok(n) => panic!("{n} bytes after the stop"),
+        }
+        // And the port is free again.
+        TcpListener::bind(addr).expect("the port is released");
     }
 
     #[test]

@@ -45,6 +45,7 @@ use cat_transport_udp::{decode_envelope, encode_envelope, ENVELOPE_HEADER_LEN, M
 use crate::block_on::block_on;
 use crate::dedup::DedupCache;
 use crate::registry::{ClientId, ClientRegistry};
+use crate::shutdown::{self, Shutdown};
 use crate::worker_windows::BrokerHandle;
 
 const MAX_DATAGRAM_SIZE: usize = ENVELOPE_HEADER_LEN + MAX_PAYLOAD_SIZE;
@@ -57,13 +58,51 @@ pub fn serve(
     handle: BrokerHandle,
     registry: Arc<Mutex<ClientRegistry>>,
 ) -> io::Result<()> {
+    serve_inner(socket, handle, registry, None)
+}
+
+/// [`serve`] until `stop` is triggered: then it returns `Ok` within
+/// [`shutdown::POLL`] and the socket is closed. The socket gets a read
+/// timeout of that length for this.
+pub fn serve_until(
+    socket: UdpSocket,
+    handle: BrokerHandle,
+    registry: Arc<Mutex<ClientRegistry>>,
+    stop: Shutdown,
+) -> io::Result<()> {
+    socket.set_read_timeout(Some(shutdown::POLL))?;
+    serve_inner(socket, handle, registry, Some(stop))
+}
+
+fn serve_inner(
+    socket: UdpSocket,
+    handle: BrokerHandle,
+    registry: Arc<Mutex<ClientRegistry>>,
+    stop: Option<Shutdown>,
+) -> io::Result<()> {
     let socket = Arc::new(socket);
     let dedup = Arc::new(Mutex::new(DedupCache::new()));
     let peer_ids: Arc<Mutex<HashMap<SocketAddr, ClientId>>> = Arc::new(Mutex::new(HashMap::new()));
 
     loop {
+        if stop.as_ref().is_some_and(Shutdown::is_set) {
+            return Ok(());
+        }
         let mut buf = vec![0u8; MAX_DATAGRAM_SIZE];
-        let (n, from) = socket.recv_from(&mut buf)?;
+        let (n, from) = match socket.recv_from(&mut buf) {
+            Ok(got) => got,
+            // The read timeout `serve_until` set: look at the stop again.
+            Err(e)
+                if stop.is_some()
+                    && matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+            {
+                continue
+            }
+            Err(e) => return Err(e),
+        };
 
         let Some((session_id, request_id, payload)) = decode_envelope(&buf[..n]) else {
             continue;

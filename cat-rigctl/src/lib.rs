@@ -687,10 +687,8 @@ where
     use std::sync::{mpsc, Mutex};
     use std::thread;
 
+    use cat_server::shutdown::Shutdown;
     use cat_server::ClientRegistry;
-
-    let (worker, handle) = cat_server::build(session, table);
-    thread::spawn(move || worker.run());
 
     // The caller owns this, not us: a radio with a spectrum source has to
     // publish frames into the same cache the listener reads from, and that
@@ -698,118 +696,163 @@ where
     // and has no opinion about where a spectrum comes from.
     let native_shared = native.filter(|_| config.native_port.is_some());
     let cw_shared = native_shared.clone();
-
-    if let Some(shared) = native_shared.clone() {
-        let handle = handle.clone();
-        thread::spawn(move || {
-            let radio = make_native(BrokerCatSession::new(
-                handle,
-                cat_server::ClientId::from_raw(u64::MAX),
-            ));
-            cat_server::block_on::block_on(native_bridge::pump(shared, radio, POLL_INTERVAL));
-        });
-    }
-
-    let (done_tx, done_rx) = mpsc::channel::<io::Result<()>>();
-    let mut listener_count = 0;
     let bind = config.listen_addr();
 
-    if let Some(shared) = native_shared.clone() {
-        let port = config.native_port.expect("shared implies a port");
-        let listener = TcpListener::bind((bind, port))?;
-        info!("Console protocol listener bound on {bind}:{port}");
-        let done_tx = done_tx.clone();
-        listener_count += 1;
-        let stop = config.stop.clone();
-        thread::spawn(move || {
-            let result = cat_native::serve_until(listener, shared, || stop.is_stopped());
-            if let Err(e) = &result {
-                error!("Console protocol listener on {bind}:{port} failed: {e}");
-            }
-            let _ = done_tx.send(result);
-        });
-    }
-
-    if let Some(port) = config.raw_tcp_port {
-        let listener = TcpListener::bind((bind, port))?;
-        info!("Raw CAT TCP listener bound on {bind}:{port}");
-        // Silent while a console holds the CW arm (ADR 0023).
-        let handle = raw_cat_handle(&handle, native_shared.as_ref());
-        let registry = Arc::new(Mutex::new(ClientRegistry::new()));
-        let done_tx = done_tx.clone();
-        listener_count += 1;
-        thread::spawn(move || {
-            let result = cat_server::tcp_windows::serve(listener, handle, registry);
-            if let Err(e) = &result {
-                error!("Raw CAT TCP listener on {bind}:{port} failed: {e}");
-            }
-            let _ = done_tx.send(result);
-        });
-    }
-
-    if let Some(port) = config.raw_udp_port {
-        let socket = UdpSocket::bind((bind, port))?;
-        info!("Raw CAT UDP listener bound on {bind}:{port}");
-        // Silent while a console holds the CW arm (ADR 0023).
-        let handle = raw_cat_handle(&handle, native_shared.as_ref());
-        let registry = Arc::new(Mutex::new(ClientRegistry::new()));
-        let done_tx = done_tx.clone();
-        listener_count += 1;
-        thread::spawn(move || {
-            let result = cat_server::udp_windows::serve(socket, handle, registry);
-            if let Err(e) = &result {
-                error!("Raw CAT UDP listener on {bind}:{port} failed: {e}");
-            }
-            let _ = done_tx.send(result);
-        });
-    }
-
-    if let Some(port) = config.rigctl_port {
-        let listener = TcpListener::bind((bind, port))?;
-        info!("Rigctld-compatible TCP listener bound on {bind}:{port} (for WSJT-X)");
-        let handle = handle.clone();
-        let make_radio = make_radio.clone();
-        let done_tx = done_tx.clone();
-        listener_count += 1;
-        // No rigctl `T 1` while a console holds the CW arm (ADR 0023
-        // decision 8). Not wrapped in `Cached` here, so gated on its own.
-        let gate = native_shared.clone();
-        thread::spawn(move || {
-            let result = match gate {
-                Some(shared) => {
-                    let make = move |session| {
-                        crate::ptt_gate::PttGate::new(make_radio(session), Arc::clone(&shared))
-                    };
-                    rigctl_windows::serve(listener, handle, make)
-                }
-                None => rigctl_windows::serve(listener, handle, make_radio),
-            };
-            if let Err(e) = &result {
-                error!("Rigctld-compatible TCP listener on {bind}:{port} failed: {e}");
-            }
-            let _ = done_tx.send(result);
-        });
-    }
-
-    if listener_count == 0 {
+    // Every port is bound before anything starts, so a port that is taken
+    // leaves nothing running: the session is dropped with the error, which
+    // closes the radio's port again (as on Linux).
+    let console = match (&native_shared, config.native_port) {
+        (Some(_), Some(port)) => {
+            let listener = TcpListener::bind((bind, port))?;
+            info!("Console protocol listener bound on {bind}:{port}");
+            Some((listener, port))
+        }
+        _ => None,
+    };
+    let raw_tcp = match config.raw_tcp_port {
+        Some(port) => {
+            let listener = TcpListener::bind((bind, port))?;
+            info!("Raw CAT TCP listener bound on {bind}:{port}");
+            Some((listener, port))
+        }
+        None => None,
+    };
+    let raw_udp = match config.raw_udp_port {
+        Some(port) => {
+            let socket = UdpSocket::bind((bind, port))?;
+            info!("Raw CAT UDP listener bound on {bind}:{port}");
+            Some((socket, port))
+        }
+        None => None,
+    };
+    let rigctl = match config.rigctl_port {
+        Some(port) => {
+            let listener = TcpListener::bind((bind, port))?;
+            info!("Rigctld-compatible TCP listener bound on {bind}:{port} (for WSJT-X)");
+            Some((listener, port))
+        }
+        None => None,
+    };
+    if raw_tcp.is_none() && raw_udp.is_none() && rigctl.is_none() {
         return Err(io::Error::other(
             "server mode requires at least one of --raw-tcp-port/--raw-udp-port/--rigctl-port",
         ));
     }
 
+    // The end of this server, for every thread it starts: the broker, the
+    // pump, the listeners and their connections all end on it, and this
+    // function waits for them (but the connections) before it returns, so
+    // nothing it started still talks to the radio afterwards.
+    let stop = Shutdown::new();
+    let (worker, handle) = cat_server::build(session, table);
+    let broker = {
+        let stop = stop.clone();
+        thread::spawn(move || worker.run_until(|| stop.is_set()))
+    };
+
+    let pump = native_shared.clone().map(|shared| {
+        let handle = handle.clone();
+        let stop = stop.clone();
+        thread::spawn(move || {
+            let radio = make_native(BrokerCatSession::new(
+                handle,
+                cat_server::ClientId::from_raw(u64::MAX),
+            ));
+            native_bridge::pump_until_blocking(shared, radio, POLL_INTERVAL, || stop.is_set());
+        })
+    });
+
+    let (done_tx, done_rx) = mpsc::channel::<io::Result<()>>();
+    let mut listeners = Vec::new();
+
+    if let (Some(shared), Some((listener, port))) = (native_shared.clone(), console) {
+        let done_tx = done_tx.clone();
+        let stop = stop.clone();
+        listeners.push(thread::spawn(move || {
+            let result = cat_native::serve_until(listener, shared, || stop.is_set());
+            if let Err(e) = &result {
+                error!("Console protocol listener on {bind}:{port} failed: {e}");
+            }
+            let _ = done_tx.send(result);
+        }));
+    }
+
+    if let Some((listener, port)) = raw_tcp {
+        // Silent while a console holds the CW arm (ADR 0023).
+        let handle = raw_cat_handle(&handle, native_shared.as_ref());
+        let registry = Arc::new(Mutex::new(ClientRegistry::new()));
+        let done_tx = done_tx.clone();
+        let stop = stop.clone();
+        listeners.push(thread::spawn(move || {
+            let result = cat_server::tcp_windows::serve_until(listener, handle, registry, stop);
+            if let Err(e) = &result {
+                error!("Raw CAT TCP listener on {bind}:{port} failed: {e}");
+            }
+            let _ = done_tx.send(result);
+        }));
+    }
+
+    if let Some((socket, port)) = raw_udp {
+        // Silent while a console holds the CW arm (ADR 0023).
+        let handle = raw_cat_handle(&handle, native_shared.as_ref());
+        let registry = Arc::new(Mutex::new(ClientRegistry::new()));
+        let done_tx = done_tx.clone();
+        let stop = stop.clone();
+        listeners.push(thread::spawn(move || {
+            let result = cat_server::udp_windows::serve_until(socket, handle, registry, stop);
+            if let Err(e) = &result {
+                error!("Raw CAT UDP listener on {bind}:{port} failed: {e}");
+            }
+            let _ = done_tx.send(result);
+        }));
+    }
+
+    if let Some((listener, port)) = rigctl {
+        let handle = handle.clone();
+        let make_radio = make_radio.clone();
+        let done_tx = done_tx.clone();
+        let stop = stop.clone();
+        // No rigctl `T 1` while a console holds the CW arm (ADR 0023
+        // decision 8). Not wrapped in `Cached` here, so gated on its own.
+        let gate = native_shared.clone();
+        listeners.push(thread::spawn(move || {
+            let result = match gate {
+                Some(shared) => {
+                    let make = move |session| {
+                        crate::ptt_gate::PttGate::new(make_radio(session), Arc::clone(&shared))
+                    };
+                    rigctl_windows::serve_until(listener, handle, make, stop)
+                }
+                None => rigctl_windows::serve_until(listener, handle, make_radio, stop),
+            };
+            if let Err(e) = &result {
+                error!("Rigctld-compatible TCP listener on {bind}:{port} failed: {e}");
+            }
+            let _ = done_tx.send(result);
+        }));
+    }
+    // The broker's handle goes with this function's: only the threads
+    // above hold one now.
+    drop(handle);
+
     // The stop handle ends the wait below like a listener would, so a
-    // stop takes the same restore-and-return path as any other exit.
-    {
-        let stop = config.stop.clone();
+    // stop takes the same restore-and-return path as any other exit. It
+    // ends with the server too, whichever way the server ends.
+    let watcher = {
+        let caller = config.stop.clone();
+        let stop = stop.clone();
         let done_tx = done_tx.clone();
         thread::spawn(move || {
-            while !stop.is_stopped() {
+            while !caller.is_stopped() {
+                if stop.is_set() {
+                    return;
+                }
                 thread::sleep(STOP_POLL);
             }
             info!("Stop requested; shutting the server down");
             let _ = done_tx.send(Ok(()));
-        });
-    }
+        })
+    };
     drop(done_tx);
 
     // Wait for the first listener thread to end (accept()/bind-time
@@ -824,6 +867,18 @@ where
     if let Some(shared) = &cw_shared {
         shared.settle_cw_blocking(native_bridge::CW_SHUTDOWN_TIMEOUT);
     }
+    // Then end everything this server started, and wait for it: the
+    // listeners stop accepting and close their connections, the pump stops,
+    // and the broker finishes the job in hand and drops the session.
+    stop.trigger();
+    for listener in listeners {
+        let _ = listener.join();
+    }
+    if let Some(pump) = pump {
+        let _ = pump.join();
+    }
+    let _ = broker.join();
+    let _ = watcher.join();
     result
 }
 

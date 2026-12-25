@@ -52,6 +52,7 @@ use std::net::{TcpListener, TcpStream};
 use std::thread;
 
 use cat_server::block_on::block_on;
+use cat_server::shutdown::Shutdown;
 use cat_server::worker_windows::BrokerHandle;
 use cat_server::{BrokerCatSession, ClientId};
 
@@ -61,25 +62,30 @@ use crate::RigctlRadio;
 /// Accept loop. Binding is the caller's responsibility (pass an
 /// already-bound `TcpListener`) so callers/tests can choose the address.
 /// Spawns one dedicated `std::thread` per accepted connection; runs until
-/// `accept()` itself fails.
-pub(crate) fn serve<R, F>(
+/// `accept()` itself fails or `stop` is triggered: then it returns `Ok`
+/// within [`cat_server::shutdown::POLL`], and every connection it accepted
+/// is closed (its client sees the close; its thread ends).
+pub(crate) fn serve_until<R, F>(
     listener: TcpListener,
     handle: BrokerHandle,
     make_radio: F,
+    stop: Shutdown,
 ) -> io::Result<()>
 where
     R: RigctlRadio + 'static,
     F: Fn(BrokerCatSession) -> R + Clone + Send + 'static,
 {
     let mut next_client_id: u64 = 0;
-    loop {
-        let (stream, _peer_addr) = listener.accept()?;
+    cat_server::tcp_windows::accept_until(&listener, &stop, |stream, watched| {
         let client_id = ClientId::from_raw(next_client_id);
         next_client_id = next_client_id.wrapping_add(1);
         let handle = handle.clone();
         let make_radio = make_radio.clone();
-        thread::spawn(move || handle_connection(stream, handle, client_id, make_radio));
-    }
+        thread::spawn(move || {
+            let _watched = watched;
+            handle_connection(stream, handle, client_id, make_radio)
+        });
+    })
 }
 
 /// Service one accepted connection until it disconnects, a line exceeds
@@ -252,7 +258,7 @@ mod tests {
             &TABLE,
         );
         thread::spawn(move || worker.run());
-        thread::spawn(move || serve(listener, handle, FakeRadio));
+        thread::spawn(move || serve_until(listener, handle, FakeRadio, Shutdown::new()));
 
         let mut stream = TcpStream::connect(addr).expect("connect failed");
         stream.write_all(b"f\n").expect("write failed");
