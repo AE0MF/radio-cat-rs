@@ -333,6 +333,16 @@ pub fn raw_cat_handle(
 /// may carry several `;`-terminated commands). `KY;` alone, the buffer
 /// query, passes.
 pub fn keyer_text_refusal(frame: &[u8]) -> Option<String> {
+    // Nothing but printable text, and CR or LF: a control byte could hide
+    // a command from the check below and still reach a radio that skips it.
+    if let Some(&b) = frame
+        .iter()
+        .find(|&&b| (b < 0x20 && b != b'\r' && b != b'\n') || b == 0x7f)
+    {
+        return Some(format!(
+            "raw frame refused: control byte 0x{b:02X} in a text CAT frame"
+        ));
+    }
     let loads_text = frame.split(|&b| b == b';').any(|command| {
         let start = command
             .iter()
@@ -349,16 +359,25 @@ pub fn keyer_text_refusal(frame: &[u8]) -> Option<String> {
 }
 
 /// `handle`, refusing raw keyer text unless `R` can stop its keyer or the
-/// operator allowed it ([`ServerConfig::allow_raw_keyer_text`]).
-fn refusing_keyer_text<R: RigctlRadio>(
+/// operator allowed it ([`ServerConfig::allow_raw_keyer_text`]). Text
+/// protocols only (`W::TEXT_FRAMES`): a binary protocol's raw frames reach
+/// the radio only as commands in its table, so keyer text gets through only
+/// if that table has a send-text command, and then the radio's
+/// `RigctlRadio` should implement [`RigctlRadio::stop_keyer`].
+fn refusing_keyer_text<R: RigctlRadio, W: CatWireFormat>(
     handle: cat_server::BrokerHandle,
     allowed: bool,
 ) -> cat_server::BrokerHandle {
-    if allowed || R::keyer_stop_supported() {
-        handle
-    } else {
+    if filters_keyer_text::<R, W>(allowed) {
         handle.filtered(Arc::new(keyer_text_refusal))
+    } else {
+        handle
     }
+}
+
+/// Whether [`refusing_keyer_text`] filters at all.
+fn filters_keyer_text<R: RigctlRadio, W: CatWireFormat>(allowed: bool) -> bool {
+    W::TEXT_FRAMES && !allowed && !R::keyer_stop_supported()
 }
 
 /// A way to end a running server from anywhere: a signal handler, a
@@ -502,7 +521,7 @@ where
         let listener = TcpListener::bind((bind, port))?;
         info!("Raw CAT TCP listener bound on {bind}:{port}");
         // Silent while a console holds the CW arm (ADR 0023).
-        let handle = refusing_keyer_text::<R>(
+        let handle = refusing_keyer_text::<R, W>(
             raw_cat_handle(&handle, native_shared.as_ref()),
             config.allow_raw_keyer_text,
         );
@@ -520,7 +539,7 @@ where
         let socket = UdpSocket::bind((bind, port))?;
         info!("Raw CAT UDP listener bound on {bind}:{port}");
         // Silent while a console holds the CW arm (ADR 0023).
-        let handle = refusing_keyer_text::<R>(
+        let handle = refusing_keyer_text::<R, W>(
             raw_cat_handle(&handle, native_shared.as_ref()),
             config.allow_raw_keyer_text,
         );
@@ -717,14 +736,15 @@ async fn unkey_last<R: RigctlRadio, P: std::future::Future<Output = ()>>(
     }
     let off = radio.receive().await.is_ok();
     // Read back across a window, not once: a keyer between two characters
-    // reads as receiving.
-    let mut unreadable = 0;
+    // reads as receiving. Two unreadable reads in a row end it: a radio
+    // that has stopped answering costs a request timeout per read.
+    let (mut unreadable, mut in_a_row) = (0, 0);
     for i in 0..LAST_WORD_READS {
         if i > 0 {
             pause(LAST_WORD_READ_GAP).await;
         }
         match radio.get_transmitting().await {
-            Ok(false) => {}
+            Ok(false) => in_a_row = 0,
             Ok(true) => {
                 let _ = radio.receive().await;
                 error!(
@@ -732,15 +752,22 @@ async fn unkey_last<R: RigctlRadio, P: std::future::Future<Output = ()>>(
                 );
                 return;
             }
-            Err(_) => unreadable += 1,
+            Err(_) => {
+                unreadable += 1;
+                in_a_row += 1;
+                if in_a_row == LAST_WORD_UNREADABLE_IN_A_ROW {
+                    error!(
+                        "the radio's transmit state is unknown at the end of the server \
+                         (PTT off {}; it stopped answering): check the radio is not transmitting",
+                        if off { "sent" } else { "failed" }
+                    );
+                    return;
+                }
+            }
         }
     }
-    match (off, unreadable) {
-        (_, 0) => info!("the radio is not transmitting at the end of the server"),
-        (false, n) if n == LAST_WORD_READS => error!(
-            "PTT off at the end of the server failed and the transmit state is unreadable: \
-             check the radio is not transmitting"
-        ),
+    match unreadable {
+        0 => info!("the radio is not transmitting at the end of the server"),
         _ => tracing::warn!(
             "PTT off sent at the end of the server; the transmit state could not always be read back"
         ),
@@ -748,8 +775,11 @@ async fn unkey_last<R: RigctlRadio, P: std::future::Future<Output = ()>>(
 }
 
 /// How many times, and how far apart, a server's last word reads the
-/// transmit state back: about a second in all.
+/// transmit state back: about a second in all on a radio that answers.
 const LAST_WORD_READS: u32 = 10;
+/// Unreadable read-backs in a row after which the last word gives up: on a
+/// radio that has stopped answering each costs a request timeout.
+const LAST_WORD_UNREADABLE_IN_A_ROW: u32 = 2;
 const LAST_WORD_READ_GAP: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// `f`, until `retired` is set: then `f` is dropped where it stands.
@@ -944,7 +974,7 @@ where
 
     if let Some((listener, port)) = raw_tcp {
         // Silent while a console holds the CW arm (ADR 0023).
-        let handle = refusing_keyer_text::<R>(
+        let handle = refusing_keyer_text::<R, W>(
             raw_cat_handle(&handle, native_shared.as_ref()),
             config.allow_raw_keyer_text,
         );
@@ -962,7 +992,7 @@ where
 
     if let Some((socket, port)) = raw_udp {
         // Silent while a console holds the CW arm (ADR 0023).
-        let handle = refusing_keyer_text::<R>(
+        let handle = refusing_keyer_text::<R, W>(
             raw_cat_handle(&handle, native_shared.as_ref()),
             config.allow_raw_keyer_text,
         );

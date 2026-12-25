@@ -65,6 +65,11 @@ pub trait CatWireFormat: 'static + Sized {
     /// expected to be `(u8, Option<u8>)` for CI-V's cmd/subcmd pair.
     type Code: Copy + Eq + core::fmt::Debug + 'static;
 
+    /// Whether frames are printable text (ASCII-line protocols), so that a
+    /// control byte in one is never a legitimate part of it. `false` for
+    /// binary formats such as CI-V, where any byte value may appear.
+    const TEXT_FRAMES: bool = false;
+
     /// Split one complete, already-delimited wire frame into the matching
     /// static command definition and the frame's raw parameter/data
     /// bytes. Framing (finding where a frame starts/ends within a
@@ -112,6 +117,7 @@ pub struct AsciiLineFormat;
 
 impl CatWireFormat for AsciiLineFormat {
     type Code = &'static str;
+    const TEXT_FRAMES: bool = true;
 
     fn find_command<'a, C: CommandId>(
         &self,

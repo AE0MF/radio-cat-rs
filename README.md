@@ -181,8 +181,9 @@ the full dependency wiring.
 ### Raw keyer text is refused by default
 
 A `cat-rigctl` server refuses raw CAT frames that load text into the
-radio's own keyer (`KY` followed by text, anywhere in a frame) when the
-radio's `RigctlRadio` has no keyer stop (`keyer_stop_supported()` is
+radio's own keyer (`KY` followed by text, anywhere in a frame), and text
+frames holding control bytes other than CR or LF, when the radio speaks a
+text protocol and its `RigctlRadio` has no keyer stop (`keyer_stop_supported()` is
 `false`, the default). Once a radio holds keyer text, it keys it out even
 after the server has stopped and told the radio to unkey. The refusal is
 answered `ERR raw keyer text (KY) is refused ...`. To pass such frames

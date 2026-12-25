@@ -1767,7 +1767,7 @@ fn a_console_only_server_runs_on_windows() {
 /// then is the session (the port) dropped.
 mod last_word {
     use std::io::{Read, Write};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -1834,6 +1834,12 @@ mod last_word {
         pub keyed: AtomicBool,
         pub log: Mutex<Vec<String>>,
         pub dropped: AtomicBool,
+        /// PTT offs the radio ignores before it obeys one: a keyer still
+        /// sending holds it in transmit.
+        pub ignore_offs: AtomicU32,
+        /// After its first PTT off the radio stops answering reads.
+        pub mute_after_off: AtomicBool,
+        pub off_seen: AtomicBool,
     }
     pub(super) struct Radio(pub Arc<Line>);
     impl Drop for Radio {
@@ -1853,7 +1859,18 @@ mod last_word {
             self.0.log.lock().unwrap().push(text.clone());
             match text.as_str() {
                 "TX1;" => self.0.keyed.store(true, Ordering::SeqCst),
-                "TX0;" => self.0.keyed.store(false, Ordering::SeqCst),
+                "TX0;" => {
+                    self.0.off_seen.store(true, Ordering::SeqCst);
+                    let ignored = self.0.ignore_offs.load(Ordering::SeqCst);
+                    if ignored > 0 {
+                        self.0.ignore_offs.store(ignored - 1, Ordering::SeqCst);
+                    } else {
+                        self.0.keyed.store(false, Ordering::SeqCst);
+                    }
+                }
+                "TX;"
+                    if self.0.mute_after_off.load(Ordering::SeqCst)
+                        && self.0.off_seen.load(Ordering::SeqCst) => {}
                 "TX;" => {
                     let on = self.0.keyed.load(Ordering::SeqCst);
                     response.extend_from_slice(if on { b"TX1;" } else { b"TX0;" });
@@ -2423,5 +2440,102 @@ fn the_keyer_is_stopped_before_the_ptt_off_on_windows() {
         log[off - 1],
         "RX;",
         "the keyer stop just before PTT off: {log:?}"
+    );
+}
+
+#[test]
+fn control_bytes_are_refused_in_a_text_frame() {
+    use crate::keyer_text_refusal as refuse;
+    for frame in [
+        &b"\x0BKY CQ;"[..],
+        b"AG0\x0BKY CQ;",
+        b"FA00014074000;\x00",
+        b"FA\x7F;",
+        b"\tKY CQ;",
+    ] {
+        let reason =
+            refuse(frame).unwrap_or_else(|| panic!("{:?} passed", String::from_utf8_lossy(frame)));
+        assert!(reason.contains("control byte"), "{reason}");
+    }
+    for frame in [&b"FA;\r\n"[..], b"FA00014074000;\n", b"TX1;"] {
+        assert_eq!(refuse(frame), None, "{:?}", String::from_utf8_lossy(frame));
+    }
+}
+
+/// Text protocols only: a binary protocol's raw frames are never filtered,
+/// and a radio with a keyer stop or an operator's allowance turns it off.
+#[test]
+fn only_text_protocols_without_a_keyer_stop_filter_raw_frames() {
+    use cat_framework::{civ::CivFormat, wire_format::AsciiLineFormat};
+    use last_word::*;
+    assert!(crate::filters_keyer_text::<Talker, AsciiLineFormat>(false));
+    assert!(!crate::filters_keyer_text::<Talker, AsciiLineFormat>(true));
+    assert!(!crate::filters_keyer_text::<Stoppable, AsciiLineFormat>(
+        false
+    ));
+    assert!(!crate::filters_keyer_text::<Talker, CivFormat>(false));
+}
+
+/// A radio still transmitting at the first read-back (its keyer held it)
+/// is sent PTT off again, and ends unkeyed.
+#[cfg(target_os = "linux")]
+#[monoio::test(driver = "legacy", timer_enabled = true)]
+async fn a_radio_still_keyed_after_the_ptt_off_is_sent_it_again() {
+    use last_word::*;
+    let (port, line, stop) = (
+        free_port(),
+        Arc::new(Line::default()),
+        crate::StopHandle::default(),
+    );
+    line.ignore_offs.store(1, Ordering::SeqCst);
+    let client = key_then_stop(port, Arc::clone(&line), stop.clone());
+    let result = crate::run_with_native(
+        Radio(Arc::clone(&line)),
+        &TABLE,
+        config(port, stop),
+        Talker,
+        |_session| Idle,
+        None,
+    )
+    .await;
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(client.join().unwrap(), Ok(()), "the client");
+    let log = line.log.lock().unwrap().clone();
+    assert!(
+        !line.keyed.load(Ordering::SeqCst),
+        "the radio was left transmitting: {log:?}"
+    );
+    assert_eq!(log.iter().filter(|c| *c == "TX0;").count(), 2, "{log:?}");
+}
+
+/// A radio that stops answering costs two read-backs, not ten.
+#[cfg(target_os = "linux")]
+#[monoio::test(driver = "legacy", timer_enabled = true)]
+async fn a_radio_that_stops_answering_ends_the_read_backs_after_two() {
+    use last_word::*;
+    let (port, line, stop) = (
+        free_port(),
+        Arc::new(Line::default()),
+        crate::StopHandle::default(),
+    );
+    line.mute_after_off.store(true, Ordering::SeqCst);
+    let client = key_then_stop(port, Arc::clone(&line), stop.clone());
+    let result = crate::run_with_native(
+        Radio(Arc::clone(&line)),
+        &TABLE,
+        config(port, stop),
+        Talker,
+        |_session| Idle,
+        None,
+    )
+    .await;
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(client.join().unwrap(), Ok(()), "the client");
+    let log = line.log.lock().unwrap().clone();
+    let off = log.iter().rposition(|c| c == "TX0;").unwrap();
+    assert_eq!(
+        log[off + 1..],
+        ["TX;", "TX;"],
+        "read-backs after the PTT off: {log:?}"
     );
 }
