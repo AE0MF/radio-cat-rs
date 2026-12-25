@@ -1084,3 +1084,211 @@ async fn stopped_server_releases_its_ports() {
         }
     }
 }
+
+/// Nothing a server started reaches the radio after it stops: not its
+/// console poll, and not a raw CAT connection still open across the stop
+/// (which can write: `TX1;` here). Its session -- the port -- is dropped
+/// before `run_with_native` returns. A later session on the same port,
+/// on the same runtime, then has the line to itself.
+#[cfg(target_os = "linux")]
+#[monoio::test(driver = "legacy", timer_enabled = true)]
+async fn a_stopped_server_leaves_nothing_talking_to_the_radio() {
+    stopped_server_leaves_nothing_talking_to_the_radio().await;
+}
+
+#[cfg(target_os = "linux")]
+#[monoio::test(driver = "uring", timer_enabled = true)]
+async fn a_stopped_server_leaves_nothing_talking_to_the_radio_on_io_uring() {
+    stopped_server_leaves_nothing_talking_to_the_radio().await;
+}
+
+#[cfg(target_os = "linux")]
+async fn stopped_server_leaves_nothing_talking_to_the_radio() {
+    use std::io::Write;
+    use std::sync::Mutex;
+
+    use cat_framework::{
+        CommandDefinition, CommandForm, CommandOperation, CommandTable, ResponseDisposition,
+    };
+    use cat_transport_core::{CatSession, TransportError};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Id {
+        Transmit,
+    }
+    static DEFINITIONS: &[CommandDefinition<Id>] = &[CommandDefinition {
+        id: Id::Transmit,
+        code: "TX",
+        name: "Transmit",
+        description: "Test transmit",
+        query_forms: &[CommandForm::fixed(CommandOperation::Query, 0)],
+        set_forms: &[CommandForm::fixed(CommandOperation::Set, 1)],
+        action_forms: &[],
+        response_forms: &[],
+        readable: true,
+        writable: true,
+    }];
+    static TABLE: CommandTable<Id> = CommandTable::new(DEFINITIONS);
+
+    /// The radio: every request it is sent, and whether the server had
+    /// returned by then.
+    #[derive(Default)]
+    struct Line {
+        log: Mutex<Vec<(String, bool)>>,
+        returned: AtomicBool,
+        dropped: AtomicBool,
+    }
+    struct Radio(Arc<Line>);
+    impl Drop for Radio {
+        fn drop(&mut self) {
+            self.0.dropped.store(true, Ordering::SeqCst);
+        }
+    }
+    #[async_trait(?Send)]
+    impl CatSession for Radio {
+        type Error = TransportError;
+        async fn execute(
+            &mut self,
+            request: &[u8],
+            response: &mut Vec<u8>,
+        ) -> Result<ResponseDisposition, Self::Error> {
+            let text = String::from_utf8_lossy(request).into_owned();
+            self.0
+                .log
+                .lock()
+                .unwrap()
+                .push((text.clone(), self.0.returned.load(Ordering::SeqCst)));
+            if text == "TX;" {
+                response.extend_from_slice(b"TX0;");
+                Ok(ResponseDisposition::ResponseWritten)
+            } else {
+                Ok(ResponseDisposition::NoResponse)
+            }
+        }
+    }
+
+    /// A console radio that polls `TX;` through the broker.
+    struct Poller(cat_server::BrokerCatSession);
+    #[async_trait(?Send)]
+    impl NativeRadio for Poller {
+        async fn state(&mut self) -> Option<RadioState> {
+            let mut reply = Vec::new();
+            CatSession::execute(&mut self.0, b"TX;", &mut reply)
+                .await
+                .ok()?;
+            None
+        }
+        async fn apply(&mut self, _command: &Command) -> Result<(), String> {
+            Err("not in this test".into())
+        }
+    }
+
+    let free = || {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    };
+    let (console, raw) = (free(), free());
+    let line = Arc::new(Line::default());
+    let shared = NativeShared::new(&CW_RADIO);
+    let stop = crate::StopHandle::default();
+    let config = crate::ServerConfig {
+        native_port: Some(console),
+        raw_tcp_port: Some(raw),
+        stop: stop.clone(),
+        ..crate::ServerConfig::default()
+    };
+
+    // A raw client connects and stays connected; once the server is
+    // polling, stop it; after the stop, the client writes. Whatever goes
+    // wrong in it, it stops the server, so a failure fails, never hangs.
+    let (stopped_tx, stopped_rx) = std::sync::mpsc::channel::<()>();
+    let polled = Arc::clone(&line);
+    let client = std::thread::spawn(move || {
+        struct StopOnExit(crate::StopHandle);
+        impl Drop for StopOnExit {
+            fn drop(&mut self) {
+                self.0.stop();
+            }
+        }
+        let stopper = StopOnExit(stop);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut conn = loop {
+            if let Ok(c) = std::net::TcpStream::connect(("127.0.0.1", raw)) {
+                break c;
+            }
+            if std::time::Instant::now() > deadline {
+                return Err("raw port never answered".to_string());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        // A real exchange, so the connection is served, not just queued.
+        use std::io::Read;
+        // Raw CAT frames: a 4-byte big-endian length, then the bytes.
+        let frame = |b: &[u8]| [&(b.len() as u32).to_be_bytes()[..], b].concat();
+        conn.write_all(&frame(b"TX;")).map_err(|e| e.to_string())?;
+        conn.set_read_timeout(Some(Duration::from_secs(2)))
+            .map_err(|e| e.to_string())?;
+        let mut len = [0u8; 4];
+        conn.read_exact(&mut len)
+            .map_err(|e| format!("raw read: {e}"))?;
+        let mut reply = vec![0u8; u32::from_be_bytes(len) as usize];
+        conn.read_exact(&mut reply)
+            .map_err(|e| format!("raw read: {e}"))?;
+        let reply = String::from_utf8_lossy(&reply).into_owned();
+        while !polled.log.lock().unwrap().iter().any(|(c, _)| c == "TX;") {
+            if std::time::Instant::now() > deadline {
+                return Err("never polled".to_string());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(stopper);
+        let _ = stopped_rx.recv();
+        let _ = conn.write_all(&frame(b"TX1;"));
+        std::thread::sleep(Duration::from_millis(300));
+        Ok(reply)
+    });
+
+    let result = crate::run_with_native(
+        Radio(Arc::clone(&line)),
+        &TABLE,
+        config,
+        |_session| Hamlib::default(),
+        Poller,
+        Some(Arc::clone(&shared)),
+    )
+    .await;
+    line.returned.store(true, Ordering::SeqCst);
+    assert!(result.is_ok(), "{result:?}");
+    let _ = stopped_tx.send(()); // the client may have ended already
+                                 // The runtime keeps turning, as it does for whatever runs on it next:
+                                 // past the pump's idle interval (ten polls of 500 ms).
+    monoio::time::sleep(Duration::from_millis(6000)).await;
+    let reply = client.join().unwrap();
+    assert_eq!(
+        reply.as_deref(),
+        Ok("TX0;"),
+        "the raw client's exchange before the stop"
+    );
+
+    let log = line.log.lock().unwrap().clone();
+    let after: Vec<_> = log
+        .iter()
+        .filter(|(_, late)| *late)
+        .map(|(c, _)| c.clone())
+        .collect();
+    assert!(
+        log.iter().any(|(c, _)| c == "TX;"),
+        "it polled while running: {log:?}"
+    );
+    assert!(
+        after.is_empty(),
+        "reached the radio after the server returned: {after:?}"
+    );
+    assert!(
+        line.dropped.load(Ordering::SeqCst),
+        "the session (the port) outlived the server"
+    );
+}

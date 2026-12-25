@@ -414,8 +414,12 @@ where
     use cat_server::ClientRegistry;
     use monoio::net::{udp::UdpSocket, TcpListener};
 
+    // The broker owns the radio's port. It is spawned only once every
+    // listener below is bound, so a bind error returns with the port
+    // closed rather than leaving a broker behind.
     let (worker, handle) = cat_server::build(session, table);
-    monoio::spawn(worker.run());
+    // Set when the server has finished: the broker and the pump end.
+    let retired = Rc::new(std::cell::Cell::new(false));
 
     // The caller owns this, not us: a radio with a spectrum source has to
     // publish frames into the same cache the listener reads from, and that
@@ -512,7 +516,15 @@ where
             }
         });
     }
-    if let Some(shared) = native_shared {
+    // Spawned, because the pump has to keep running while the server
+    // shuts down (the CW restore below goes through it), but never left
+    // behind: both end when `retired` is set and are awaited before
+    // `run` returns. Left running, they would keep polling the radio --
+    // and pass on any request from a raw or rigctl connection still open
+    // -- on the old port, whenever this runtime next turned, reading the
+    // replies meant for whoever opens the port next.
+    let broker = monoio::spawn(until_retired(worker.run(), Rc::clone(&retired)));
+    let pump = native_shared.map(|shared| {
         // A high, fixed id: the pump is one long-lived client, not one per
         // connection, and it must not collide with the rigctl listener's
         // sequence which starts at zero and counts up.
@@ -520,8 +532,12 @@ where
             handle.clone(),
             cat_server::ClientId::from_raw(u64::MAX),
         ));
-        monoio::spawn(native_bridge::pump(shared, radio, POLL_INTERVAL));
-    }
+        monoio::spawn(until_retired(
+            native_bridge::pump(shared, radio, POLL_INTERVAL),
+            Rc::clone(&retired),
+        ))
+    });
+    drop(handle);
 
     // The console listener is a thread, not a task, so it never appears
     // in `tasks`. A server bound only to `--console-port` is a perfectly
@@ -561,8 +577,36 @@ where
     if let Some(shared) = &cw_shared {
         native_bridge::settle_cw(shared, native_bridge::CW_SHUTDOWN_TIMEOUT).await;
     }
+    // Now the pump and the broker. Dropping the broker drops the session,
+    // closing the port; a connection still open finds its requests refused
+    // from here on. Turn the runtime once more so the close (and the
+    // cancel of any read still in flight) is submitted before returning.
+    retired.set(true);
+    if let Some(pump) = pump {
+        pump.await;
+    }
+    broker.await;
+    monoio::time::sleep(std::time::Duration::from_millis(1)).await;
     result
 }
+
+/// `f`, until `retired` is set: then `f` is dropped where it stands.
+#[cfg(target_os = "linux")]
+async fn until_retired<T>(
+    f: impl std::future::Future<Output = T>,
+    retired: std::rc::Rc<std::cell::Cell<bool>>,
+) {
+    let stop = async move {
+        while !retired.get() {
+            monoio::time::sleep(RETIRE_POLL).await;
+        }
+    };
+    futures::future::select(std::pin::pin!(f), std::pin::pin!(stop)).await;
+}
+
+/// How often a server's own tasks look for the end of the server.
+#[cfg(target_os = "linux")]
+const RETIRE_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// Windows implementation of [`run`] — same signature and behavior as the
 /// Linux one from a caller's point of view (same [`ServerConfig`], same
