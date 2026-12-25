@@ -1757,3 +1757,346 @@ fn a_console_only_server_runs_on_windows() {
     assert!(served, "the console port never answered");
     assert!(result.is_ok(), "{result:?}");
 }
+
+/// A radio left keyed when the server ends is unkeyed by it.
+///
+/// A rigctl client keys the radio (`T 1`), then the server is stopped with
+/// it still keyed. The server's last word, after everything a connection
+/// could still have queued, is PTT off, read back: the radio is unkeyed,
+/// `TX0;` and its read-back are the last two requests it sees, and only
+/// then is the session (the port) dropped.
+mod last_word {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use async_trait::async_trait;
+    use cat_framework::{
+        CommandDefinition, CommandForm, CommandOperation, CommandTable, ResponseDisposition,
+    };
+    use cat_native::{Command, ModeId, RadioState};
+    use cat_server::BrokerCatSession;
+    use cat_transport_core::{CatSession, TransportError};
+
+    use crate::native_bridge::NativeRadio;
+    use crate::RigctlRadio;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Id {
+        Transmit,
+    }
+    static DEFINITIONS: &[CommandDefinition<Id>] = &[CommandDefinition {
+        id: Id::Transmit,
+        code: "TX",
+        name: "Transmit",
+        description: "Test transmit",
+        query_forms: &[CommandForm::fixed(CommandOperation::Query, 0)],
+        set_forms: &[CommandForm::fixed(CommandOperation::Set, 1)],
+        action_forms: &[],
+        response_forms: &[],
+        readable: true,
+        writable: true,
+    }];
+    pub(super) static TABLE: CommandTable<Id> = CommandTable::new(DEFINITIONS);
+
+    /// The radio: keyed or not, and every request it was sent.
+    #[derive(Default)]
+    pub(super) struct Line {
+        pub keyed: AtomicBool,
+        pub log: Mutex<Vec<String>>,
+        pub dropped: AtomicBool,
+    }
+    pub(super) struct Radio(pub Arc<Line>);
+    impl Drop for Radio {
+        fn drop(&mut self) {
+            self.0.dropped.store(true, Ordering::SeqCst);
+        }
+    }
+    #[async_trait(?Send)]
+    impl CatSession for Radio {
+        type Error = TransportError;
+        async fn execute(
+            &mut self,
+            request: &[u8],
+            response: &mut Vec<u8>,
+        ) -> Result<ResponseDisposition, Self::Error> {
+            let text = String::from_utf8_lossy(request).into_owned();
+            self.0.log.lock().unwrap().push(text.clone());
+            match text.as_str() {
+                "TX1;" => self.0.keyed.store(true, Ordering::SeqCst),
+                "TX0;" => self.0.keyed.store(false, Ordering::SeqCst),
+                "TX;" => {
+                    let on = self.0.keyed.load(Ordering::SeqCst);
+                    response.extend_from_slice(if on { b"TX1;" } else { b"TX0;" });
+                    return Ok(ResponseDisposition::ResponseWritten);
+                }
+                _ => {}
+            }
+            Ok(ResponseDisposition::NoResponse)
+        }
+    }
+
+    /// The rigctl radio: transmit as `TX` through the broker.
+    pub(super) struct Talker(pub BrokerCatSession);
+    impl Talker {
+        async fn send(&mut self, bytes: &[u8]) -> Result<Vec<u8>, std::io::Error> {
+            let mut reply = Vec::new();
+            CatSession::execute(&mut self.0, bytes, &mut reply)
+                .await
+                .map_err(|e| std::io::Error::other(e.to_string()))?;
+            Ok(reply)
+        }
+    }
+    #[async_trait(?Send)]
+    impl RigctlRadio for Talker {
+        type Mode = ModeId;
+        type Error = std::io::Error;
+        fn unsupported() -> Self::Error {
+            std::io::Error::other("unsupported")
+        }
+        async fn get_vfo_a_hz(&mut self) -> Result<u64, Self::Error> {
+            Ok(7_030_000)
+        }
+        async fn set_vfo_a_hz(&mut self, _hz: u64) -> Result<(), Self::Error> {
+            Ok(())
+        }
+        async fn get_mode(&mut self) -> Result<Self::Mode, Self::Error> {
+            Ok(ModeId::CwUpper)
+        }
+        async fn set_mode(&mut self, _mode: Self::Mode) -> Result<(), Self::Error> {
+            Ok(())
+        }
+        async fn get_transmitting(&mut self) -> Result<bool, Self::Error> {
+            match self.send(b"TX;").await?.as_slice() {
+                b"TX1;" => Ok(true),
+                b"TX0;" => Ok(false),
+                other => Err(std::io::Error::other(format!("{other:?}"))),
+            }
+        }
+        async fn transmit(&mut self) -> Result<(), Self::Error> {
+            self.send(b"TX1;").await.map(drop)
+        }
+        async fn receive(&mut self) -> Result<(), Self::Error> {
+            self.send(b"TX0;").await.map(drop)
+        }
+        fn hamlib_mode_name(_mode: Self::Mode) -> &'static str {
+            "CW"
+        }
+        fn hamlib_mode_from_name(_name: &str) -> Option<Self::Mode> {
+            Some(ModeId::CwUpper)
+        }
+        fn freq_range_hz() -> (u64, u64) {
+            (1_800_000, 30_000_000)
+        }
+    }
+
+    /// No console radio in this test.
+    pub(super) struct Idle;
+    #[async_trait(?Send)]
+    impl NativeRadio for Idle {
+        async fn state(&mut self) -> Option<RadioState> {
+            None
+        }
+        async fn apply(&mut self, _command: &Command) -> Result<(), String> {
+            Err("not in this test".into())
+        }
+    }
+
+    /// A rigctl client that keys the radio, then stops the server (on
+    /// every way out, so a failure fails rather than hangs). `Ok` once the
+    /// radio was keyed through it.
+    pub(super) fn key_then_stop(
+        port: u16,
+        line: Arc<Line>,
+        stop: crate::StopHandle,
+    ) -> std::thread::JoinHandle<Result<(), String>> {
+        std::thread::spawn(move || {
+            struct StopOnExit(crate::StopHandle);
+            impl Drop for StopOnExit {
+                fn drop(&mut self) {
+                    self.0.stop();
+                }
+            }
+            let _stopper = StopOnExit(stop);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut conn = loop {
+                if let Ok(c) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+                    break c;
+                }
+                if Instant::now() > deadline {
+                    return Err("rigctl port never answered".into());
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            conn.set_read_timeout(Some(Duration::from_secs(3)))
+                .map_err(|e| e.to_string())?;
+            conn.write_all(b"T 1\n").map_err(|e| e.to_string())?;
+            let mut buf = [0u8; 64];
+            let n = conn.read(&mut buf).map_err(|e| e.to_string())?;
+            if !line.keyed.load(Ordering::SeqCst) {
+                return Err(format!(
+                    "T 1 did not key the radio: {:?}",
+                    String::from_utf8_lossy(&buf[..n])
+                ));
+            }
+            Ok(())
+        })
+    }
+
+    /// After the server returned.
+    pub(super) fn check(line: &Line) {
+        assert!(
+            !line.keyed.load(Ordering::SeqCst),
+            "the radio was left transmitting: {:?}",
+            line.log.lock().unwrap()
+        );
+        let log = line.log.lock().unwrap().clone();
+        assert_eq!(
+            log.iter().rev().take(2).rev().cloned().collect::<Vec<_>>(),
+            ["TX0;", "TX;"],
+            "PTT off and its read-back are the last word: {log:?}"
+        );
+        assert!(
+            line.dropped.load(Ordering::SeqCst),
+            "the session (the port) outlived the server"
+        );
+    }
+
+    pub(super) fn config(rigctl: u16, stop: crate::StopHandle) -> crate::ServerConfig {
+        crate::ServerConfig {
+            rigctl_port: Some(rigctl),
+            stop,
+            ..crate::ServerConfig::default()
+        }
+    }
+
+    pub(super) fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[monoio::test(driver = "legacy", timer_enabled = true)]
+async fn a_radio_left_keyed_is_unkeyed_before_the_server_returns() {
+    use last_word::*;
+    let (port, line, stop) = (
+        free_port(),
+        Arc::new(Line::default()),
+        crate::StopHandle::default(),
+    );
+    let client = key_then_stop(port, Arc::clone(&line), stop.clone());
+    let result = crate::run_with_native(
+        Radio(Arc::clone(&line)),
+        &TABLE,
+        config(port, stop),
+        Talker,
+        |_session| Idle,
+        None,
+    )
+    .await;
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(client.join().unwrap(), Ok(()), "the client");
+    check(&line);
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn a_radio_left_keyed_is_unkeyed_before_the_server_returns_on_windows() {
+    use last_word::*;
+    let (port, line, stop) = (
+        free_port(),
+        Arc::new(Line::default()),
+        crate::StopHandle::default(),
+    );
+    let client = key_then_stop(port, Arc::clone(&line), stop.clone());
+    let (ran_tx, ran_rx) = std::sync::mpsc::channel();
+    {
+        let line = Arc::clone(&line);
+        std::thread::spawn(move || {
+            let _ = ran_tx.send(crate::run_with_native(
+                Radio(line),
+                &TABLE,
+                config(port, stop),
+                Talker,
+                |_session| Idle,
+                None,
+            ));
+        });
+    }
+    let result = ran_rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("run_with_native did not return within 30 s");
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(client.join().unwrap(), Ok(()), "the client");
+    check(&line);
+}
+
+/// A Linux server ended by a listener failing, not by its stop handle,
+/// still ends its console listener: it returns (the failure), the console
+/// connected to it sees the close, and the console port is free again.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_server_ended_by_a_listener_failure_closes_its_consoles_and_returns() {
+    use last_word::*;
+    let (console, rigctl) = (free_port(), free_port());
+    let stop = crate::StopHandle::default();
+    let config = crate::ServerConfig {
+        native_port: Some(console),
+        fail_after: Some(Duration::from_millis(300)),
+        ..config(rigctl, stop.clone())
+    };
+    let (ran_tx, ran_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut rt = monoio::RuntimeBuilder::<monoio::LegacyDriver>::new()
+            .enable_timer()
+            .build()
+            .unwrap();
+        let line = Arc::new(Line::default());
+        let result = rt.block_on(crate::run_with_native(
+            Radio(line),
+            &TABLE,
+            config,
+            Talker,
+            |_session| Idle,
+            Some(NativeShared::new(&CW_RADIO)),
+        ));
+        let _ = ran_tx.send(result);
+    });
+
+    // A console, connected before the failure.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut conn = loop {
+        if let Ok(c) = std::net::TcpStream::connect(("127.0.0.1", console)) {
+            break c;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "console port never answered"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+
+    let result = ran_rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("run_with_native did not return within 30 s of a listener failing");
+    assert!(
+        matches!(&result, Err(e) if e.to_string() == "injected listener failure"),
+        "{result:?}"
+    );
+    use std::io::Read;
+    conn.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let mut b = [0u8; 16];
+    let seen = conn.read(&mut b);
+    assert!(
+        matches!(&seen, Ok(0))
+            || matches!(&seen, Err(e) if !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut)),
+        "the console is still open after the server returned: {seen:?}"
+    );
+    std::net::TcpListener::bind(("127.0.0.1", console)).expect("the console port is released");
+    drop(stop);
+}

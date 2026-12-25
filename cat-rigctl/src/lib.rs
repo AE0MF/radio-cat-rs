@@ -266,6 +266,10 @@ pub struct ServerConfig {
     /// own network service passes a loopback address so the raw, rigctl
     /// and console listeners are reachable only from the same machine.
     pub bind: Option<std::net::IpAddr>,
+    /// Tests only: a listener that fails this long after the server
+    /// starts, to end a server the way a real listener failure would.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fail_after: Option<std::time::Duration>,
 }
 
 impl ServerConfig {
@@ -528,7 +532,14 @@ where
     // and pass on any request from a raw or rigctl connection still open
     // -- on the old port, whenever this runtime next turned, reading the
     // replies meant for whoever opens the port next.
-    let broker = monoio::spawn(until_retired(worker.run(), Rc::clone(&retired)));
+    let broker = {
+        let retired = Rc::clone(&retired);
+        monoio::spawn(worker.run_until(async move {
+            while !retired.get() {
+                monoio::time::sleep(RETIRE_POLL).await;
+            }
+        }))
+    };
     let pump = native_shared.map(|shared| {
         // A high, fixed id: the pump is one long-lived client, not one per
         // connection, and it must not collide with the rigctl listener's
@@ -565,6 +576,14 @@ where
         Ok(())
     }));
 
+    #[cfg(test)]
+    if let Some(after) = config.fail_after {
+        tasks.push(Box::pin(async move {
+            monoio::time::sleep(after).await;
+            Err(io::Error::other("injected listener failure"))
+        }));
+    }
+
     // Every listener loop above only returns on a fatal accept()/bind-time
     // error (or never, on the happy path) -- wait for the first one to end,
     // and propagate whatever it returned (already logged above on the
@@ -590,7 +609,20 @@ where
     if let Some(pump) = pump {
         pump.await;
     }
-    broker.await;
+    // The broker ends between jobs and hands the session back: whatever a
+    // connection still open had queued (a rigctl `T 1` read just before its
+    // listener closed, say) has run or been refused. The last word on the
+    // radio is then this server's PTT off, on a broker nobody else holds,
+    // before the session is dropped and the port closed.
+    let session = broker.await;
+    {
+        let (worker, handle) = cat_server::build(session, table);
+        let last = monoio::spawn(worker.run());
+        let mut radio = make_radio(BrokerCatSession::new(handle, last_word()));
+        unkey_last(&mut radio).await;
+        drop(radio);
+        last.await;
+    }
     // And the consoles: closed, detached, their port released. A blocking
     // join on this runtime, but a short one (the listener looks every
     // 50 ms), and nothing else of this server is left to run on it.
@@ -600,6 +632,31 @@ where
     }
     monoio::time::sleep(std::time::Duration::from_millis(1)).await;
     result
+}
+
+/// The client id of a server's own last unkey: one below the pump's.
+fn last_word() -> cat_server::ClientId {
+    cat_server::ClientId::from_raw(u64::MAX - 1)
+}
+
+/// A server's last word on its radio: PTT off, then read back. Logged
+/// either way, loudly if the radio may still be transmitting; nothing else
+/// can be done about it here, so it is not an error to the caller.
+async fn unkey_last<R: RigctlRadio>(radio: &mut R) {
+    let off = radio.receive().await.is_ok();
+    match (off, radio.get_transmitting().await) {
+        (_, Ok(false)) => info!("the radio is not transmitting at the end of the server"),
+        (true, Err(_)) => tracing::warn!(
+            "PTT off sent at the end of the server; the radio's transmit state could not be read back"
+        ),
+        (_, Ok(true)) => error!(
+            "the radio is STILL TRANSMITTING after the server's PTT off: unkey it at the radio"
+        ),
+        (false, Err(_)) => error!(
+            "PTT off at the end of the server failed and the transmit state is unreadable: \
+             check the radio is not transmitting"
+        ),
+    }
 }
 
 /// `f`, until `retired` is set: then `f` is dropped where it stands.
@@ -879,7 +936,7 @@ where
     // The server is ending. Stop any CW send and restore the radio before
     // returning (ADR 0023): `end_server` does that between closing the
     // listeners and ending the pump, which the restore goes through.
-    let mut rest = vec![broker, watcher];
+    let mut rest = vec![watcher];
     rest.extend(pump);
     end_server(
         &listening,
@@ -892,6 +949,17 @@ where
         &stop,
         rest,
     );
+    // The broker ends between jobs and hands the session back (see the
+    // Linux server): the last word on the radio is this server's PTT off,
+    // on a broker nobody else holds, before the session is dropped.
+    if let Ok(session) = broker.join() {
+        let (worker, handle) = cat_server::build(session, table);
+        let last = thread::spawn(move || worker.run());
+        let mut radio = make_radio(BrokerCatSession::new(handle, last_word()));
+        cat_server::block_on::block_on(unkey_last(&mut radio));
+        drop(radio);
+        let _ = last.join();
+    }
     result
 }
 

@@ -217,6 +217,11 @@ where
         self.client.session().modem_lines()
     }
 
+    /// Give the session back, ending this broker.
+    pub fn into_session(self) -> S {
+        self.client.into_session()
+    }
+
     /// Validate and execute one raw wire request against the physical
     /// session.
     ///
@@ -495,18 +500,60 @@ where
     /// job queue is drained.
     pub async fn run(mut self) {
         while let Some(job) = self.receiver.recv().await {
-            let wire = match job.work {
-                Work::Wire(payload) => outcome_to_wire(self.broker.dispatch(&payload).await),
-                Work::Task(run) => run_task(run, self.broker.session_modem_lines()),
-            };
-            // A disconnected requester (dropped its `OneshotReceiver`
-            // before the reply was ready) is not an error here — the
-            // worker does not know or care; it simply moves on to the next
-            // job immediately. This is exactly the "disconnect mid-request
-            // must not wedge the worker" contract.
-            let _ = job.reply.send(wire);
+            serve(&mut self.broker, job).await;
         }
     }
+
+    /// [`run`](Self::run), but also end when `stop` completes: between
+    /// jobs, never during one. Then every job still queued, and every later
+    /// submit, gets `None`, as from a worker that has shut down, and the
+    /// session is handed back rather than dropped, so the caller has the
+    /// last word on the radio (an unkey, say) with nothing queued behind it.
+    pub async fn run_until(self, stop: impl std::future::Future<Output = ()>) -> S {
+        let BrokerWorker {
+            mut broker,
+            mut receiver,
+            _release,
+        } = self;
+        let mut stop = std::pin::pin!(stop);
+        loop {
+            let next = {
+                let mut recv = std::pin::pin!(receiver.recv());
+                std::future::poll_fn(|cx| {
+                    if let std::task::Poll::Ready(job) =
+                        std::future::Future::poll(recv.as_mut(), cx)
+                    {
+                        return std::task::Poll::Ready(job);
+                    }
+                    std::future::Future::poll(stop.as_mut(), cx).map(|()| None)
+                })
+                .await
+            };
+            let Some(job) = next else { break };
+            serve(&mut broker, job).await;
+        }
+        drop(receiver);
+        broker.into_session()
+    }
+}
+
+/// One job, on the broker.
+async fn serve<C, S, F>(broker: &mut Broker<C, S, F>, job: Job)
+where
+    C: CommandId,
+    S: CatSession,
+    S::Error: std::error::Error + 'static,
+    F: CatWireFormat + Clone,
+{
+    let wire = match job.work {
+        Work::Wire(payload) => outcome_to_wire(broker.dispatch(&payload).await),
+        Work::Task(run) => run_task(run, broker.session_modem_lines()),
+    };
+    // A disconnected requester (dropped its `OneshotReceiver` before the
+    // reply was ready) is not an error here — the worker does not know or
+    // care; it simply moves on to the next job immediately. This is exactly
+    // the "disconnect mid-request must not wedge the worker" contract.
+    let _ = job.reply.send(wire);
 }
 
 /// Handle used by client-facing tasks to submit work to a [`BrokerWorker`]

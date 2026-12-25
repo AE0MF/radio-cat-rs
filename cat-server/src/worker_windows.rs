@@ -134,11 +134,12 @@ where
 
     /// [`run`](Self::run), but also end once `stop` says so: looked at
     /// between jobs and every [`crate::shutdown::POLL`] while idle. The job
-    /// in hand is finished first. Ending drops the worker, and with it the
-    /// session (closing the radio's port) and every job still queued, whose
-    /// submitters get `None`, as from a worker that has shut down; so does
-    /// every later submit.
-    pub fn run_until(mut self, stop: impl Fn() -> bool) {
+    /// in hand is finished first. Ending drops every job still queued,
+    /// whose submitters get `None`, as from a worker that has shut down; so
+    /// does every later submit. The session is handed back rather than
+    /// dropped, so the caller has the last word on the radio (an unkey,
+    /// say) with nothing queued behind it; dropping it closes the port.
+    pub fn run_until(mut self, stop: impl Fn() -> bool) -> S {
         while !stop() {
             match self.receiver.recv_timeout(crate::shutdown::POLL) {
                 Ok(job) => self.serve(job),
@@ -146,6 +147,11 @@ where
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
+        let BrokerWorker {
+            broker, receiver, ..
+        } = self;
+        drop(receiver);
+        broker.into_session()
     }
 
     fn serve(&mut self, job: Job) {

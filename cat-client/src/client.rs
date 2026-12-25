@@ -89,6 +89,11 @@ where
         &self.session
     }
 
+    /// Give the session back, ending this client.
+    pub fn into_session(self) -> S {
+        self.session
+    }
+
     /// Send a query command and return the radio's response string.
     ///
     /// # Errors
