@@ -1561,14 +1561,26 @@ fn a_stopped_server_leaves_nothing_talking_to_the_radio_on_windows() {
         Ok(reply)
     });
 
-    let result = crate::run_with_native(
-        Radio(Arc::clone(&line)),
-        &TABLE,
-        config,
-        |_session| Hamlib::default(),
-        Poller,
-        Some(Arc::clone(&shared)),
-    );
+    // On a thread, so a server that never returns fails this test by name
+    // instead of hanging it.
+    let (ran_tx, ran_rx) = std::sync::mpsc::channel();
+    {
+        let (radio, shared) = (Radio(Arc::clone(&line)), Arc::clone(&shared));
+        std::thread::spawn(move || {
+            let result = crate::run_with_native(
+                radio,
+                &TABLE,
+                config,
+                |_session| Hamlib::default(),
+                Poller,
+                Some(shared),
+            );
+            let _ = ran_tx.send(result);
+        });
+    }
+    let result = ran_rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("run_with_native did not return within 30 s: something it started still runs");
     line.returned.store(true, Ordering::SeqCst);
     assert!(result.is_ok(), "{result:?}");
     let _ = stopped_tx.send(()); // the client may have ended already
