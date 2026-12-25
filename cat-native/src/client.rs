@@ -565,15 +565,29 @@ impl Connection {
     /// differently — so all three become [`ClientError::Closed`] rather
     /// than making every caller match three ways to say one thing.
     fn fill(&mut self) -> Result<()> {
-        if let Some(deadline) = self.deadline {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(ClientError::Io(io::ErrorKind::TimedOut.into()));
-            }
-            self.stream.set_read_timeout(Some(left))?;
-        }
         let mut buf = [0u8; 16 * 1024];
-        match self.stream.read(&mut buf) {
+        let read = loop {
+            if let Some(deadline) = self.deadline {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(ClientError::Io(io::ErrorKind::TimedOut.into()));
+                }
+                self.stream.set_read_timeout(Some(left))?;
+            }
+            match self.stream.read(&mut buf) {
+                // A socket timeout can fire a little before the time it was
+                // given (Windows rounds it to its timer tick): wait out the
+                // rest, so a deadline is never called early.
+                Err(e)
+                    if self.deadline.is_some()
+                        && matches!(
+                            e.kind(),
+                            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                        ) => {}
+                other => break other,
+            }
+        };
+        match read {
             Ok(0) => Err(ClientError::Closed),
             Ok(n) => {
                 self.pending.extend_from_slice(&buf[..n]);
