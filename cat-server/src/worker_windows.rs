@@ -184,6 +184,8 @@ pub struct BrokerHandle {
     release: ReleaseLines,
     /// See [`BrokerHandle::gated`].
     gate: Option<crate::broker::SubmitGate>,
+    /// See [`BrokerHandle::filtered`].
+    filter: Option<crate::broker::SubmitFilter>,
 }
 
 impl BrokerHandle {
@@ -199,6 +201,10 @@ impl BrokerHandle {
             // Answered here, never queued: the radio does not see it.
             return Some(format!("ERR {reason}").into_bytes());
         }
+        if let Some(reason) = self.filter.as_ref().and_then(|filter| filter(&payload)) {
+            // The same, for what the frame says rather than when it came.
+            return Some(format!("ERR {reason}").into_bytes());
+        }
         self.enqueue(client_id, Work::Wire(payload)).await
     }
 
@@ -207,6 +213,15 @@ impl BrokerHandle {
     pub fn gated(&self, gate: crate::broker::SubmitGate) -> Self {
         Self {
             gate: Some(gate),
+            ..self.clone()
+        }
+    }
+
+    /// As the Linux [`crate::broker::BrokerHandle::filtered`]: a clone
+    /// that refuses every frame `filter` objects to.
+    pub fn filtered(&self, filter: crate::broker::SubmitFilter) -> Self {
+        Self {
+            filter: Some(filter),
             ..self.clone()
         }
     }
@@ -316,6 +331,7 @@ where
         next_request_id: Arc::new(AtomicU64::new(0)),
         release,
         gate: None,
+        filter: None,
     };
     (worker, handle)
 }

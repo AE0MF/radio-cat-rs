@@ -81,7 +81,7 @@ pub mod worker_windows;
 #[cfg(test)]
 mod test_fixtures;
 
-pub use broker::{Broker, DispatchError, DispatchOutcome, SubmitGate, TaskFn, Work};
+pub use broker::{Broker, DispatchError, DispatchOutcome, SubmitFilter, SubmitGate, TaskFn, Work};
 pub use broker_session::BrokerCatSession;
 pub use registry::{ClientId, ClientRegistry};
 

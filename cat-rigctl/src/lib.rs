@@ -196,6 +196,24 @@ pub trait RigctlRadio {
     /// Return the radio to receive.
     async fn receive(&mut self) -> Result<(), Self::Error>;
 
+    /// Whether [`Self::stop_keyer`] stops this radio's own keyer mid-text
+    /// (text sent with a raw `KY`, say). `false`, the default, for a radio
+    /// with no such command, or none yet tested on the radio: a server then
+    /// refuses raw keyer text unless the operator allows it
+    /// ([`ServerConfig::allow_raw_keyer_text`]), since nothing could stop it
+    /// once sent.
+    fn keyer_stop_supported() -> bool
+    where
+        Self: Sized,
+    {
+        false
+    }
+    /// Stop the radio's own keyer, dropping whatever text it still holds.
+    /// Only called when [`Self::keyer_stop_supported`] says so.
+    async fn stop_keyer(&mut self) -> Result<(), Self::Error> {
+        Err(Self::unsupported())
+    }
+
     /// Map `mode` to the Hamlib rig-mode name `m`/`M` exchange on the wire.
     fn hamlib_mode_name(mode: Self::Mode) -> &'static str;
     /// Map a Hamlib rig-mode name back to `Self::Mode`, if recognized.
@@ -268,6 +286,13 @@ pub struct ServerConfig {
     pub bind: Option<std::net::IpAddr>,
     /// Tests only: a listener that fails this long after the server
     /// starts, to end a server the way a real listener failure would.
+    /// Pass raw CAT frames that load text into the radio's own keyer
+    /// (`KY` followed by text) on a radio whose keyer this library cannot
+    /// stop ([`RigctlRadio::keyer_stop_supported`] is `false`). Off by
+    /// default: such text keeps keying after the server has ended and the
+    /// radio has been told to unkey. A radio with a keyer stop passes them
+    /// either way.
+    pub allow_raw_keyer_text: bool,
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fail_after: Option<std::time::Duration>,
 }
@@ -300,6 +325,39 @@ pub fn raw_cat_handle(
             }))
         }
         None => handle.clone(),
+    }
+}
+
+/// `Some(reason)` if `frame` loads text into the radio's own keyer: a
+/// `KY` command with anything after it, anywhere in the frame (one frame
+/// may carry several `;`-terminated commands). `KY;` alone, the buffer
+/// query, passes.
+pub fn keyer_text_refusal(frame: &[u8]) -> Option<String> {
+    let loads_text = frame.split(|&b| b == b';').any(|command| {
+        let start = command
+            .iter()
+            .position(|b| !b.is_ascii_whitespace())
+            .unwrap_or(command.len());
+        let command = &command[start..];
+        command.len() > 2 && command[..2].eq_ignore_ascii_case(b"KY")
+    });
+    loads_text.then(|| {
+        "raw keyer text (KY) is refused: this radio's keyer cannot be stopped once it has \
+         the text. Set ServerConfig::allow_raw_keyer_text to allow it"
+            .to_string()
+    })
+}
+
+/// `handle`, refusing raw keyer text unless `R` can stop its keyer or the
+/// operator allowed it ([`ServerConfig::allow_raw_keyer_text`]).
+fn refusing_keyer_text<R: RigctlRadio>(
+    handle: cat_server::BrokerHandle,
+    allowed: bool,
+) -> cat_server::BrokerHandle {
+    if allowed || R::keyer_stop_supported() {
+        handle
+    } else {
+        handle.filtered(Arc::new(keyer_text_refusal))
     }
 }
 
@@ -444,7 +502,10 @@ where
         let listener = TcpListener::bind((bind, port))?;
         info!("Raw CAT TCP listener bound on {bind}:{port}");
         // Silent while a console holds the CW arm (ADR 0023).
-        let handle = raw_cat_handle(&handle, native_shared.as_ref());
+        let handle = refusing_keyer_text::<R>(
+            raw_cat_handle(&handle, native_shared.as_ref()),
+            config.allow_raw_keyer_text,
+        );
         let registry = Rc::new(RefCell::new(ClientRegistry::new()));
         tasks.push(Box::pin(async move {
             let result = cat_server::tcp::serve(listener, handle, registry).await;
@@ -459,7 +520,10 @@ where
         let socket = UdpSocket::bind((bind, port))?;
         info!("Raw CAT UDP listener bound on {bind}:{port}");
         // Silent while a console holds the CW arm (ADR 0023).
-        let handle = raw_cat_handle(&handle, native_shared.as_ref());
+        let handle = refusing_keyer_text::<R>(
+            raw_cat_handle(&handle, native_shared.as_ref()),
+            config.allow_raw_keyer_text,
+        );
         let registry = Rc::new(RefCell::new(ClientRegistry::new()));
         tasks.push(Box::pin(async move {
             let result = cat_server::udp::serve(socket, handle, registry).await;
@@ -619,7 +683,7 @@ where
         let (worker, handle) = cat_server::build(session, table);
         let last = monoio::spawn(worker.run());
         let mut radio = make_radio(BrokerCatSession::new(handle, last_word()));
-        unkey_last(&mut radio).await;
+        unkey_last(&mut radio, monoio::time::sleep).await;
         drop(radio);
         last.await;
     }
@@ -642,22 +706,51 @@ fn last_word() -> cat_server::ClientId {
 /// A server's last word on its radio: PTT off, then read back. Logged
 /// either way, loudly if the radio may still be transmitting; nothing else
 /// can be done about it here, so it is not an error to the caller.
-async fn unkey_last<R: RigctlRadio>(radio: &mut R) {
+async fn unkey_last<R: RigctlRadio, P: std::future::Future<Output = ()>>(
+    radio: &mut R,
+    pause: impl Fn(std::time::Duration) -> P,
+) {
+    // The radio's own keyer first, where it can be stopped: text it still
+    // holds would otherwise key again after the PTT off.
+    if R::keyer_stop_supported() && radio.stop_keyer().await.is_err() {
+        tracing::warn!("the keyer stop at the end of the server failed");
+    }
     let off = radio.receive().await.is_ok();
-    match (off, radio.get_transmitting().await) {
-        (_, Ok(false)) => info!("the radio is not transmitting at the end of the server"),
-        (true, Err(_)) => tracing::warn!(
-            "PTT off sent at the end of the server; the radio's transmit state could not be read back"
-        ),
-        (_, Ok(true)) => error!(
-            "the radio is STILL TRANSMITTING after the server's PTT off: unkey it at the radio"
-        ),
-        (false, Err(_)) => error!(
+    // Read back across a window, not once: a keyer between two characters
+    // reads as receiving.
+    let mut unreadable = 0;
+    for i in 0..LAST_WORD_READS {
+        if i > 0 {
+            pause(LAST_WORD_READ_GAP).await;
+        }
+        match radio.get_transmitting().await {
+            Ok(false) => {}
+            Ok(true) => {
+                let _ = radio.receive().await;
+                error!(
+                    "the radio is STILL TRANSMITTING after the server's PTT off: unkey it at the radio"
+                );
+                return;
+            }
+            Err(_) => unreadable += 1,
+        }
+    }
+    match (off, unreadable) {
+        (_, 0) => info!("the radio is not transmitting at the end of the server"),
+        (false, n) if n == LAST_WORD_READS => error!(
             "PTT off at the end of the server failed and the transmit state is unreadable: \
              check the radio is not transmitting"
         ),
+        _ => tracing::warn!(
+            "PTT off sent at the end of the server; the transmit state could not always be read back"
+        ),
     }
 }
+
+/// How many times, and how far apart, a server's last word reads the
+/// transmit state back: about a second in all.
+const LAST_WORD_READS: u32 = 10;
+const LAST_WORD_READ_GAP: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// `f`, until `retired` is set: then `f` is dropped where it stands.
 #[cfg(target_os = "linux")]
@@ -851,7 +944,10 @@ where
 
     if let Some((listener, port)) = raw_tcp {
         // Silent while a console holds the CW arm (ADR 0023).
-        let handle = raw_cat_handle(&handle, native_shared.as_ref());
+        let handle = refusing_keyer_text::<R>(
+            raw_cat_handle(&handle, native_shared.as_ref()),
+            config.allow_raw_keyer_text,
+        );
         let registry = Arc::new(Mutex::new(ClientRegistry::new()));
         let done_tx = done_tx.clone();
         let stop = listening.clone();
@@ -866,7 +962,10 @@ where
 
     if let Some((socket, port)) = raw_udp {
         // Silent while a console holds the CW arm (ADR 0023).
-        let handle = raw_cat_handle(&handle, native_shared.as_ref());
+        let handle = refusing_keyer_text::<R>(
+            raw_cat_handle(&handle, native_shared.as_ref()),
+            config.allow_raw_keyer_text,
+        );
         let registry = Arc::new(Mutex::new(ClientRegistry::new()));
         let done_tx = done_tx.clone();
         let stop = listening.clone();
@@ -956,7 +1055,10 @@ where
         let (worker, handle) = cat_server::build(session, table);
         let last = thread::spawn(move || worker.run());
         let mut radio = make_radio(BrokerCatSession::new(handle, last_word()));
-        cat_server::block_on::block_on(unkey_last(&mut radio));
+        cat_server::block_on::block_on(unkey_last(
+            &mut radio,
+            |gap| async move { thread::sleep(gap) },
+        ));
         drop(radio);
         let _ = last.join();
     }

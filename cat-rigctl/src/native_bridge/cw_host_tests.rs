@@ -1785,19 +1785,47 @@ mod last_word {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(super) enum Id {
         Transmit,
+        KeyerStop,
+        KeyerText,
     }
-    static DEFINITIONS: &[CommandDefinition<Id>] = &[CommandDefinition {
-        id: Id::Transmit,
-        code: "TX",
-        name: "Transmit",
-        description: "Test transmit",
-        query_forms: &[CommandForm::fixed(CommandOperation::Query, 0)],
-        set_forms: &[CommandForm::fixed(CommandOperation::Set, 1)],
-        action_forms: &[],
-        response_forms: &[],
-        readable: true,
-        writable: true,
-    }];
+    static DEFINITIONS: &[CommandDefinition<Id>] = &[
+        CommandDefinition {
+            id: Id::Transmit,
+            code: "TX",
+            name: "Transmit",
+            description: "Test transmit",
+            query_forms: &[CommandForm::fixed(CommandOperation::Query, 0)],
+            set_forms: &[CommandForm::fixed(CommandOperation::Set, 1)],
+            action_forms: &[],
+            response_forms: &[],
+            readable: true,
+            writable: true,
+        },
+        CommandDefinition {
+            id: Id::KeyerStop,
+            code: "RX",
+            name: "Keyer stop",
+            description: "Test keyer stop",
+            query_forms: &[],
+            set_forms: &[],
+            action_forms: &[CommandForm::fixed(CommandOperation::Action, 0)],
+            response_forms: &[],
+            readable: false,
+            writable: true,
+        },
+        CommandDefinition {
+            id: Id::KeyerText,
+            code: "KY",
+            name: "Keyer text",
+            description: "Test keyer text",
+            query_forms: &[CommandForm::fixed(CommandOperation::Query, 0)],
+            set_forms: &[CommandForm::variable(CommandOperation::Set, 1, 25)],
+            action_forms: &[],
+            response_forms: &[],
+            readable: true,
+            writable: true,
+        },
+    ];
     pub(super) static TABLE: CommandTable<Id> = CommandTable::new(DEFINITIONS);
 
     /// The radio: keyed or not, and every request it was sent.
@@ -1840,7 +1868,7 @@ mod last_word {
     /// The rigctl radio: transmit as `TX` through the broker.
     pub(super) struct Talker(pub BrokerCatSession);
     impl Talker {
-        async fn send(&mut self, bytes: &[u8]) -> Result<Vec<u8>, std::io::Error> {
+        pub(super) async fn send(&mut self, bytes: &[u8]) -> Result<Vec<u8>, std::io::Error> {
             let mut reply = Vec::new();
             CatSession::execute(&mut self.0, bytes, &mut reply)
                 .await
@@ -1888,6 +1916,53 @@ mod last_word {
         }
         fn freq_range_hz() -> (u64, u64) {
             (1_800_000, 30_000_000)
+        }
+    }
+
+    /// A radio whose keyer can be stopped (here with `RX;`).
+    pub(super) struct Stoppable(pub Talker);
+    #[async_trait(?Send)]
+    impl RigctlRadio for Stoppable {
+        type Mode = ModeId;
+        type Error = std::io::Error;
+        fn unsupported() -> Self::Error {
+            Talker::unsupported()
+        }
+        async fn get_vfo_a_hz(&mut self) -> Result<u64, Self::Error> {
+            self.0.get_vfo_a_hz().await
+        }
+        async fn set_vfo_a_hz(&mut self, hz: u64) -> Result<(), Self::Error> {
+            self.0.set_vfo_a_hz(hz).await
+        }
+        async fn get_mode(&mut self) -> Result<Self::Mode, Self::Error> {
+            self.0.get_mode().await
+        }
+        async fn set_mode(&mut self, mode: Self::Mode) -> Result<(), Self::Error> {
+            self.0.set_mode(mode).await
+        }
+        async fn get_transmitting(&mut self) -> Result<bool, Self::Error> {
+            self.0.get_transmitting().await
+        }
+        async fn transmit(&mut self) -> Result<(), Self::Error> {
+            self.0.transmit().await
+        }
+        async fn receive(&mut self) -> Result<(), Self::Error> {
+            self.0.receive().await
+        }
+        fn keyer_stop_supported() -> bool {
+            true
+        }
+        async fn stop_keyer(&mut self) -> Result<(), Self::Error> {
+            self.0.send(b"RX;").await.map(drop)
+        }
+        fn hamlib_mode_name(mode: Self::Mode) -> &'static str {
+            Talker::hamlib_mode_name(mode)
+        }
+        fn hamlib_mode_from_name(name: &str) -> Option<Self::Mode> {
+            Talker::hamlib_mode_from_name(name)
+        }
+        fn freq_range_hz() -> (u64, u64) {
+            Talker::freq_range_hz()
         }
     }
 
@@ -1952,10 +2027,14 @@ mod last_word {
             line.log.lock().unwrap()
         );
         let log = line.log.lock().unwrap().clone();
-        assert_eq!(
-            log.iter().rev().take(2).rev().cloned().collect::<Vec<_>>(),
-            ["TX0;", "TX;"],
-            "PTT off and its read-back are the last word: {log:?}"
+        let off = log
+            .iter()
+            .rposition(|c| c == "TX0;")
+            .unwrap_or_else(|| panic!("no PTT off: {log:?}"));
+        let after = &log[off + 1..];
+        assert!(
+            after.len() >= 10 && after.iter().all(|c| c == "TX;"),
+            "PTT off, then only its read-backs, across the window: {log:?}"
         );
         assert!(
             line.dropped.load(Ordering::SeqCst),
@@ -2099,4 +2178,250 @@ fn a_server_ended_by_a_listener_failure_closes_its_consoles_and_returns() {
     );
     std::net::TcpListener::bind(("127.0.0.1", console)).expect("the console port is released");
     drop(stop);
+}
+
+#[test]
+fn keyer_text_is_found_anywhere_in_a_frame() {
+    use crate::keyer_text_refusal as refuse;
+    for frame in [
+        &b"KY CQ CQ;"[..],
+        b"KY1;",
+        b"FA00014074000;KY CQ;",
+        b"FA00014074000; KY CQ;",
+        b"ky test;",
+        b"KY CQ",
+    ] {
+        let reason =
+            refuse(frame).unwrap_or_else(|| panic!("{:?} passed", String::from_utf8_lossy(frame)));
+        assert!(reason.contains("allow_raw_keyer_text"), "{reason}");
+    }
+    for frame in [
+        &b"KY;"[..],
+        b"FA;",
+        b"FA00014074000;",
+        b"TX1;",
+        b"",
+        b"SKY1;",
+    ] {
+        assert_eq!(refuse(frame), None, "{:?}", String::from_utf8_lossy(frame));
+    }
+}
+
+/// A radio with a keyer stop has it sent before the PTT off.
+#[cfg(target_os = "linux")]
+#[monoio::test(driver = "legacy", timer_enabled = true)]
+async fn the_keyer_is_stopped_before_the_ptt_off() {
+    use last_word::*;
+    let (port, line, stop) = (
+        free_port(),
+        Arc::new(Line::default()),
+        crate::StopHandle::default(),
+    );
+    let client = key_then_stop(port, Arc::clone(&line), stop.clone());
+    let result = crate::run_with_native(
+        Radio(Arc::clone(&line)),
+        &TABLE,
+        config(port, stop),
+        |session| Stoppable(Talker(session)),
+        |_session| Idle,
+        None,
+    )
+    .await;
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(client.join().unwrap(), Ok(()), "the client");
+    check(&line);
+    let log = line.log.lock().unwrap().clone();
+    let off = log.iter().rposition(|c| c == "TX0;").unwrap();
+    assert_eq!(
+        log[off - 1],
+        "RX;",
+        "the keyer stop just before PTT off: {log:?}"
+    );
+}
+
+/// Raw keyer text is refused, anywhere in a frame, on a radio whose keyer
+/// cannot be stopped, and never reaches it.
+#[cfg(target_os = "linux")]
+#[monoio::test(driver = "legacy", timer_enabled = true)]
+async fn raw_keyer_text_is_refused_on_a_radio_with_no_keyer_stop() {
+    use last_word::*;
+    use std::io::{Read, Write};
+    let (raw, rigctl) = (free_port(), free_port());
+    let (line, stop) = (Arc::new(Line::default()), crate::StopHandle::default());
+    let config = crate::ServerConfig {
+        raw_tcp_port: Some(raw),
+        ..config(rigctl, stop.clone())
+    };
+    let client = std::thread::spawn(move || -> Result<Vec<String>, String> {
+        struct StopOnExit(crate::StopHandle);
+        impl Drop for StopOnExit {
+            fn drop(&mut self) {
+                self.0.stop();
+            }
+        }
+        let _stopper = StopOnExit(stop);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut conn = loop {
+            if let Ok(c) = std::net::TcpStream::connect(("127.0.0.1", raw)) {
+                break c;
+            }
+            if std::time::Instant::now() > deadline {
+                return Err("raw port never answered".into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        conn.set_read_timeout(Some(Duration::from_secs(3)))
+            .map_err(|e| e.to_string())?;
+        // Keyer text alone, which this radio's table accepts, and in the
+        // middle of a frame.
+        let mut replies = Vec::new();
+        for frame in [&b"KY CQ;"[..], b"FA00014074000;KY CQ;"] {
+            conn.write_all(&[&(frame.len() as u32).to_be_bytes()[..], frame].concat())
+                .map_err(|e| e.to_string())?;
+            let mut len = [0u8; 4];
+            conn.read_exact(&mut len).map_err(|e| e.to_string())?;
+            let mut reply = vec![0u8; u32::from_be_bytes(len) as usize];
+            conn.read_exact(&mut reply).map_err(|e| e.to_string())?;
+            replies.push(String::from_utf8_lossy(&reply).into_owned());
+        }
+        Ok(replies)
+    });
+    let result = crate::run_with_native(
+        Radio(Arc::clone(&line)),
+        &TABLE,
+        config,
+        Talker,
+        |_session| Idle,
+        None,
+    )
+    .await;
+    assert!(result.is_ok(), "{result:?}");
+    let replies = client.join().unwrap().expect("the raw client");
+    let log = line.log.lock().unwrap().clone();
+    assert!(
+        !log.iter().any(|c| c.contains("KY") || c.starts_with("FA")),
+        "keyer text reached the radio: {log:?}"
+    );
+    for reply in &replies {
+        assert!(
+            reply.starts_with("ERR ") && reply.contains("allow_raw_keyer_text"),
+            "{replies:?}"
+        );
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn raw_keyer_text_is_refused_on_a_radio_with_no_keyer_stop_on_windows() {
+    use last_word::*;
+    use std::io::{Read, Write};
+    let (raw, rigctl) = (free_port(), free_port());
+    let (line, stop) = (Arc::new(Line::default()), crate::StopHandle::default());
+    let config = crate::ServerConfig {
+        raw_tcp_port: Some(raw),
+        ..config(rigctl, stop.clone())
+    };
+    let client = std::thread::spawn(move || -> Result<Vec<String>, String> {
+        struct StopOnExit(crate::StopHandle);
+        impl Drop for StopOnExit {
+            fn drop(&mut self) {
+                self.0.stop();
+            }
+        }
+        let _stopper = StopOnExit(stop);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut conn = loop {
+            if let Ok(c) = std::net::TcpStream::connect(("127.0.0.1", raw)) {
+                break c;
+            }
+            if std::time::Instant::now() > deadline {
+                return Err("raw port never answered".into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        conn.set_read_timeout(Some(Duration::from_secs(3)))
+            .map_err(|e| e.to_string())?;
+        // Keyer text alone, which this radio's table accepts, and in the
+        // middle of a frame.
+        let mut replies = Vec::new();
+        for frame in [&b"KY CQ;"[..], b"FA00014074000;KY CQ;"] {
+            conn.write_all(&[&(frame.len() as u32).to_be_bytes()[..], frame].concat())
+                .map_err(|e| e.to_string())?;
+            let mut len = [0u8; 4];
+            conn.read_exact(&mut len).map_err(|e| e.to_string())?;
+            let mut reply = vec![0u8; u32::from_be_bytes(len) as usize];
+            conn.read_exact(&mut reply).map_err(|e| e.to_string())?;
+            replies.push(String::from_utf8_lossy(&reply).into_owned());
+        }
+        Ok(replies)
+    });
+    let (ran_tx, ran_rx) = std::sync::mpsc::channel();
+    {
+        let line = Arc::clone(&line);
+        std::thread::spawn(move || {
+            let _ = ran_tx.send(crate::run_with_native(
+                Radio(line),
+                &TABLE,
+                config,
+                Talker,
+                |_session| Idle,
+                None,
+            ));
+        });
+    }
+    let result = ran_rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("run_with_native did not return within 30 s");
+    assert!(result.is_ok(), "{result:?}");
+    let replies = client.join().unwrap().expect("the raw client");
+    let log = line.log.lock().unwrap().clone();
+    assert!(
+        !log.iter().any(|c| c.contains("KY") || c.starts_with("FA")),
+        "keyer text reached the radio: {log:?}"
+    );
+    for reply in &replies {
+        assert!(
+            reply.starts_with("ERR ") && reply.contains("allow_raw_keyer_text"),
+            "{replies:?}"
+        );
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn the_keyer_is_stopped_before_the_ptt_off_on_windows() {
+    use last_word::*;
+    let (port, line, stop) = (
+        free_port(),
+        Arc::new(Line::default()),
+        crate::StopHandle::default(),
+    );
+    let client = key_then_stop(port, Arc::clone(&line), stop.clone());
+    let (ran_tx, ran_rx) = std::sync::mpsc::channel();
+    {
+        let line = Arc::clone(&line);
+        std::thread::spawn(move || {
+            let _ = ran_tx.send(crate::run_with_native(
+                Radio(line),
+                &TABLE,
+                config(port, stop),
+                |session| Stoppable(Talker(session)),
+                |_session| Idle,
+                None,
+            ));
+        });
+    }
+    let result = ran_rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("run_with_native did not return within 30 s");
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(client.join().unwrap(), Ok(()), "the client");
+    check(&line);
+    let log = line.log.lock().unwrap().clone();
+    let off = log.iter().rposition(|c| c == "TX0;").unwrap();
+    assert_eq!(
+        log[off - 1],
+        "RX;",
+        "the keyer stop just before PTT off: {log:?}"
+    );
 }

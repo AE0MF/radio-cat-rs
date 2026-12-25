@@ -120,6 +120,14 @@ impl<R: RigctlRadio> RigctlRadio for PttGate<R> {
         R::freq_range_hz()
     }
 
+    fn keyer_stop_supported() -> bool {
+        R::keyer_stop_supported()
+    }
+
+    async fn stop_keyer(&mut self) -> Result<(), Self::Error> {
+        self.inner.stop_keyer().await
+    }
+
     fn mode_from_id(id: ModeId) -> Option<Self::Mode> {
         R::mode_from_id(id)
     }

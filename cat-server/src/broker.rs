@@ -567,12 +567,19 @@ pub struct BrokerHandle {
     release: ReleaseLines,
     /// See [`BrokerHandle::gated`].
     gate: Option<SubmitGate>,
+    /// See [`BrokerHandle::filtered`].
+    filter: Option<SubmitFilter>,
 }
 
 /// Decides, per frame, whether a gated handle may reach the radio:
 /// `Some(reason)` refuses. Called on every [`BrokerHandle::submit`], so it
 /// must be cheap and must not block.
 pub type SubmitGate = std::sync::Arc<dyn Fn() -> Option<String> + Send + Sync>;
+
+/// Decides, from the frame itself, whether a filtered handle may pass it to
+/// the radio: `Some(reason)` refuses. Called on every
+/// [`BrokerHandle::submit`], so it must be cheap and must not block.
+pub type SubmitFilter = std::sync::Arc<dyn Fn(&[u8]) -> Option<String> + Send + Sync>;
 
 impl BrokerHandle {
     /// Submit a caller-supplied task to run with exclusive access to the wire.
@@ -600,6 +607,17 @@ impl BrokerHandle {
     pub fn gated(&self, gate: SubmitGate) -> Self {
         Self {
             gate: Some(gate),
+            ..self.clone()
+        }
+    }
+
+    /// A clone whose [`Self::submit`] refuses, with `ERR <reason>`, every
+    /// frame `filter` objects to -- without it being queued or the radio
+    /// seeing it. Independent of [`Self::gated`]: a handle may have both.
+    /// Tasks ([`Self::submit_task`]) are not frames and are not filtered.
+    pub fn filtered(&self, filter: SubmitFilter) -> Self {
+        Self {
+            filter: Some(filter),
             ..self.clone()
         }
     }
@@ -667,6 +685,10 @@ impl BrokerHandle {
             // Answered here, never queued: the radio does not see it.
             return Some(format!("ERR {reason}").into_bytes());
         }
+        if let Some(reason) = self.filter.as_ref().and_then(|filter| filter(&payload)) {
+            // The same, for what the frame says rather than when it came.
+            return Some(format!("ERR {reason}").into_bytes());
+        }
         let request_id = self.next_request_id.get();
         self.next_request_id.set(request_id.wrapping_add(1));
 
@@ -724,6 +746,7 @@ where
         next_request_id: Rc::new(Cell::new(0)),
         release,
         gate: None,
+        filter: None,
     };
     (worker, handle)
 }

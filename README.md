@@ -178,6 +178,19 @@ cat-diagnostics     = { git = "https://github.com/kf0uwv/radio-cat-rs", branch =
 See `ts570d/Cargo.toml` or `ft991a/Cargo.toml` for real, working examples of
 the full dependency wiring.
 
+### Raw keyer text is refused by default
+
+A `cat-rigctl` server refuses raw CAT frames that load text into the
+radio's own keyer (`KY` followed by text, anywhere in a frame) when the
+radio's `RigctlRadio` has no keyer stop (`keyer_stop_supported()` is
+`false`, the default). Once a radio holds keyer text, it keys it out even
+after the server has stopped and told the radio to unkey. The refusal is
+answered `ERR raw keyer text (KY) is refused ...`. To pass such frames
+anyway, set `ServerConfig::allow_raw_keyer_text`. A radio that implements
+`stop_keyer` and returns `true` from `keyer_stop_supported` passes them
+either way, and has its keyer stopped when the server ends. See
+`CHANGELOG.md`.
+
 ## Contributing
 
 See [`CLAUDE.md`](CLAUDE.md) for the planning-with-files convention and the
