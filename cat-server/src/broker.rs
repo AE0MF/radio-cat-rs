@@ -519,13 +519,14 @@ where
         loop {
             let next = {
                 let mut recv = std::pin::pin!(receiver.recv());
+                // The stop first: with busy clients the queue may never
+                // be empty, and a stop looked at only when it is would
+                // never be seen.
                 std::future::poll_fn(|cx| {
-                    if let std::task::Poll::Ready(job) =
-                        std::future::Future::poll(recv.as_mut(), cx)
-                    {
-                        return std::task::Poll::Ready(job);
+                    if std::future::Future::poll(stop.as_mut(), cx).is_ready() {
+                        return std::task::Poll::Ready(None);
                     }
-                    std::future::Future::poll(stop.as_mut(), cx).map(|()| None)
+                    std::future::Future::poll(recv.as_mut(), cx)
                 })
                 .await
             };
@@ -888,6 +889,54 @@ mod tests {
     // -------------------------------------------------------------------
     // Happy path
     // -------------------------------------------------------------------
+
+    /// A radio that takes a millisecond over every request and answers
+    /// each one.
+    struct Busy;
+    #[async_trait::async_trait(?Send)]
+    impl cat_transport_core::CatSession for Busy {
+        type Error = cat_transport_core::TransportError;
+        async fn execute(
+            &mut self,
+            _request: &[u8],
+            response: &mut Vec<u8>,
+        ) -> Result<cat_framework::ResponseDisposition, Self::Error> {
+            monoio::time::sleep(Duration::from_millis(1)).await;
+            response.extend_from_slice(b"FA00014250000;");
+            Ok(cat_framework::ResponseDisposition::ResponseWritten)
+        }
+    }
+
+    #[monoio::test(driver = "legacy", timer_enabled = true)]
+    async fn run_until_stops_while_two_clients_keep_the_queue_full() {
+        let (worker, handle) = build(Busy, &TABLE);
+        let flooding = std::rc::Rc::new(std::cell::Cell::new(true));
+        let served = std::rc::Rc::new(std::cell::Cell::new(0u32));
+        for id in 1..=2 {
+            let (handle, flooding, served) = (handle.clone(), flooding.clone(), served.clone());
+            monoio::spawn(async move {
+                while flooding.get() {
+                    match handle.submit(ClientId::from_raw(id), b"FA;".to_vec()).await {
+                        Some(_) => served.set(served.get() + 1),
+                        None => break,
+                    }
+                }
+            });
+        }
+        drop(handle);
+        let ran = monoio::time::timeout(
+            Duration::from_secs(1),
+            worker.run_until(monoio::time::sleep(Duration::from_millis(50))),
+        )
+        .await;
+        flooding.set(false);
+        assert!(
+            ran.is_ok(),
+            "run_until did not stop within 1 s while the clients kept the queue full ({} served)",
+            served.get()
+        );
+        assert!(served.get() > 0, "the clients were served before the stop");
+    }
 
     #[monoio::test(driver = "legacy", timer_enabled = true)]
     async fn a_gated_handle_refuses_without_touching_the_radio() {
