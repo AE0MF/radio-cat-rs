@@ -284,8 +284,6 @@ pub struct ServerConfig {
     /// own network service passes a loopback address so the raw, rigctl
     /// and console listeners are reachable only from the same machine.
     pub bind: Option<std::net::IpAddr>,
-    /// Tests only: a listener that fails this long after the server
-    /// starts, to end a server the way a real listener failure would.
     /// Pass raw CAT frames that load text into the radio's own keyer
     /// (`KY` followed by text) on a radio whose keyer this library cannot
     /// stop ([`RigctlRadio::keyer_stop_supported`] is `false`). Off by
@@ -293,6 +291,8 @@ pub struct ServerConfig {
     /// radio has been told to unkey. A radio with a keyer stop passes them
     /// either way.
     pub allow_raw_keyer_text: bool,
+    /// Tests only: a listener that fails this long after the server
+    /// starts, to end a server the way a real listener failure would.
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fail_after: Option<std::time::Duration>,
 }
