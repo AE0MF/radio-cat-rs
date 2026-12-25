@@ -29,10 +29,11 @@
 //! version checking, capability validation, spectrum gating, framing — is
 //! already in `NativeSession` and does not get reimplemented per host.
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cat_signal::SpectrumFrame;
@@ -264,16 +265,18 @@ const PUMP_INTERVAL: Duration = Duration::from_millis(30);
 pub fn serve<H: RadioHost>(listener: TcpListener, host: Arc<H>) -> std::io::Result<()> {
     loop {
         let (stream, peer) = listener.accept()?;
-        spawn_console(stream, peer, &host);
+        spawn_console(stream, peer, &host, || {});
     }
 }
 
 /// How often [`serve_until`] checks whether to stop.
 const STOP_POLL: Duration = Duration::from_millis(50);
 
-/// [`serve`], until `stopped` returns `true`; then the listener is closed
-/// and `Ok(())` returned, so the port can be bound again at once. Consoles
-/// already connected keep their own threads until they disconnect.
+/// [`serve`], until `stopped` returns `true`; then the listener is closed,
+/// every console it accepted is closed (its client sees the connection
+/// end; its thread ends within [`PUMP_INTERVAL`] and detaches it), and
+/// `Ok(())` is returned, so the port can be bound again at once. The
+/// consoles are closed the same way if the listener fails.
 ///
 /// The listener is polled (non-blocking, every [`STOP_POLL`]): a blocking
 /// `accept` can't be interrupted from another thread, and a server that
@@ -284,12 +287,21 @@ pub fn serve_until<H: RadioHost>(
     stopped: impl Fn() -> bool,
 ) -> std::io::Result<()> {
     listener.set_nonblocking(true)?;
+    let open = Arc::new(Open::default());
+    // On every way out, the `?`s included.
+    let _close = CloseOnExit(Arc::clone(&open));
     while !stopped() {
         match listener.accept() {
             Ok((stream, peer)) => {
                 // Some platforms hand the listener's non-blocking mode on.
                 stream.set_nonblocking(false)?;
-                spawn_console(stream, peer, &host);
+                // A console nothing could close is not served.
+                let Some(key) = open.add(&stream) else {
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                    continue;
+                };
+                let open = Arc::clone(&open);
+                spawn_console(stream, peer, &host, move || open.remove(key));
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(STOP_POLL),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
@@ -299,8 +311,54 @@ pub fn serve_until<H: RadioHost>(
     Ok(())
 }
 
-/// One console on its own thread.
-fn spawn_console<H: RadioHost>(stream: TcpStream, peer: SocketAddr, host: &Arc<H>) {
+/// The consoles [`serve_until`] has open, by a key of their own: a second
+/// handle on each connection, to close it from outside its thread.
+#[derive(Default)]
+struct Open(Mutex<(u64, HashMap<u64, TcpStream>)>);
+
+impl Open {
+    fn add(&self, stream: &TcpStream) -> Option<u64> {
+        let copy = stream.try_clone().ok()?;
+        let mut open = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let key = open.0;
+        open.0 = open.0.wrapping_add(1);
+        open.1.insert(key, copy);
+        Some(key)
+    }
+
+    fn remove(&self, key: u64) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .1
+            .remove(&key);
+    }
+
+    /// Shut every open console down both ways. Its thread's next read (at
+    /// most [`PUMP_INTERVAL`] away) or write then fails, and it ends.
+    fn close_all(&self) {
+        let mut open = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        for (_, stream) in open.1.drain() {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
+struct CloseOnExit(Arc<Open>);
+
+impl Drop for CloseOnExit {
+    fn drop(&mut self) {
+        self.0.close_all();
+    }
+}
+
+/// One console on its own thread; `ended` runs when it ends.
+fn spawn_console<H: RadioHost>(
+    stream: TcpStream,
+    peer: SocketAddr,
+    host: &Arc<H>,
+    ended: impl FnOnce() + Send + 'static,
+) {
     let host = Arc::clone(host);
     let id = ConsoleId::next();
     std::thread::spawn(move || {
@@ -317,6 +375,7 @@ fn spawn_console<H: RadioHost>(stream: TcpStream, peer: SocketAddr, host: &Arc<H
         host.console_attached_as(id, peer);
         let _guard = Attached(host.as_ref(), id);
         let _ = serve_one(stream, Arc::clone(&host), id);
+        ended();
     });
 }
 

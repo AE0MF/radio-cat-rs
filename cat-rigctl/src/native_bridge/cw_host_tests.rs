@@ -1258,7 +1258,42 @@ async fn stopped_server_leaves_nothing_talking_to_the_radio() {
         [&3u32.to_be_bytes()[..], b"TX;"].concat(),
         ready_tx.clone(),
     );
-    let idle_rigctl = idle(rigctl, b"f\n".to_vec(), ready_tx);
+    let idle_rigctl = idle(rigctl, b"f\n".to_vec(), ready_tx.clone());
+    // And a console, attached and silent (no handshake): the stop has to
+    // close it too.
+    let idle_console = std::thread::spawn(move || -> Result<(), String> {
+        use std::io::Read;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut conn = loop {
+            if let Ok(c) = std::net::TcpStream::connect(("127.0.0.1", console)) {
+                break c;
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = ready_tx.send(());
+                return Err("console port never answered".into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let _ = ready_tx.send(());
+        conn.set_read_timeout(Some(Duration::from_secs(3)))
+            .map_err(|e| e.to_string())?;
+        let mut buf = [0u8; 64];
+        match conn.read(&mut buf) {
+            Ok(0) => Ok(()),
+            Err(e)
+                if !matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                Ok(())
+            }
+            Ok(n) => Err(format!("console: {n} unexpected bytes")),
+            Err(e) => Err(format!(
+                "console: still open and silent after the stop ({e})"
+            )),
+        }
+    });
     let client = std::thread::spawn(move || {
         struct StopOnExit(crate::StopHandle);
         impl Drop for StopOnExit {
@@ -1298,7 +1333,7 @@ async fn stopped_server_leaves_nothing_talking_to_the_radio() {
             std::thread::sleep(Duration::from_millis(10));
         }
         // The idle clients are served before the stop.
-        for _ in 0..2 {
+        for _ in 0..3 {
             let _ = ready_rx.recv_timeout(Duration::from_secs(5));
         }
         drop(stopper);
@@ -1331,6 +1366,7 @@ async fn stopped_server_leaves_nothing_talking_to_the_radio() {
     );
     assert_eq!(idle_raw.join().unwrap(), Ok(()), "an idle raw client");
     assert_eq!(idle_rigctl.join().unwrap(), Ok(()), "an idle rigctl client");
+    assert_eq!(idle_console.join().unwrap(), Ok(()), "an idle console");
 
     let log = line.log.lock().unwrap().clone();
     let after: Vec<_> = log
@@ -1511,7 +1547,42 @@ fn a_stopped_server_leaves_nothing_talking_to_the_radio_on_windows() {
         [&3u32.to_be_bytes()[..], b"TX;"].concat(),
         ready_tx.clone(),
     );
-    let idle_rigctl = idle(rigctl, b"f\n".to_vec(), ready_tx);
+    let idle_rigctl = idle(rigctl, b"f\n".to_vec(), ready_tx.clone());
+    // And a console, attached and silent (no handshake): the stop has to
+    // close it too.
+    let idle_console = std::thread::spawn(move || -> Result<(), String> {
+        use std::io::Read;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut conn = loop {
+            if let Ok(c) = std::net::TcpStream::connect(("127.0.0.1", console)) {
+                break c;
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = ready_tx.send(());
+                return Err("console port never answered".into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let _ = ready_tx.send(());
+        conn.set_read_timeout(Some(Duration::from_secs(3)))
+            .map_err(|e| e.to_string())?;
+        let mut buf = [0u8; 64];
+        match conn.read(&mut buf) {
+            Ok(0) => Ok(()),
+            Err(e)
+                if !matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                Ok(())
+            }
+            Ok(n) => Err(format!("console: {n} unexpected bytes")),
+            Err(e) => Err(format!(
+                "console: still open and silent after the stop ({e})"
+            )),
+        }
+    });
     let client = std::thread::spawn(move || {
         struct StopOnExit(crate::StopHandle);
         impl Drop for StopOnExit {
@@ -1551,7 +1622,7 @@ fn a_stopped_server_leaves_nothing_talking_to_the_radio_on_windows() {
             std::thread::sleep(Duration::from_millis(10));
         }
         // The idle clients are served before the stop.
-        for _ in 0..2 {
+        for _ in 0..3 {
             let _ = ready_rx.recv_timeout(Duration::from_secs(5));
         }
         drop(stopper);
@@ -1595,6 +1666,7 @@ fn a_stopped_server_leaves_nothing_talking_to_the_radio_on_windows() {
     );
     assert_eq!(idle_raw.join().unwrap(), Ok(()), "an idle raw client");
     assert_eq!(idle_rigctl.join().unwrap(), Ok(()), "an idle rigctl client");
+    assert_eq!(idle_console.join().unwrap(), Ok(()), "an idle console");
 
     let log = line.log.lock().unwrap().clone();
     let after: Vec<_> = log

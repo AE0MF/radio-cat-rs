@@ -503,18 +503,23 @@ where
     // consumes it has no runtime either. What stays in here is the pump:
     // the only thing that touches the radio, inside the runtime that owns
     // it.
+    let consoles_end = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut consoles = None;
     if let Some(shared) = native_shared.clone() {
         let port = config.native_port.expect("shared implies a port");
         let listener = std::net::TcpListener::bind((bind, port))?;
         info!("Console protocol listener bound on {bind}:{port}");
-        // Polls the stop handle, so the port is released when the server
-        // stops.
+        // Polls the stop handle, and the end of this server whichever way
+        // it ends, so the port is released and every console closed; the
+        // end waits for it.
         let stop = config.stop.clone();
-        std::thread::spawn(move || {
-            if let Err(e) = cat_native::serve_until(listener, shared, || stop.is_stopped()) {
+        let ended = Arc::clone(&consoles_end);
+        consoles = Some(std::thread::spawn(move || {
+            let over = || stop.is_stopped() || ended.load(std::sync::atomic::Ordering::SeqCst);
+            if let Err(e) = cat_native::serve_until(listener, shared, over) {
                 error!("Console protocol listener on {bind}:{port} failed: {e}");
             }
-        });
+        }));
     }
     // Spawned, because the pump has to keep running while the server
     // shuts down (the CW restore below goes through it), but never left
@@ -586,6 +591,13 @@ where
         pump.await;
     }
     broker.await;
+    // And the consoles: closed, detached, their port released. A blocking
+    // join on this runtime, but a short one (the listener looks every
+    // 50 ms), and nothing else of this server is left to run on it.
+    consoles_end.store(true, std::sync::atomic::Ordering::SeqCst);
+    if let Some(consoles) = consoles {
+        let _ = consoles.join();
+    }
     monoio::time::sleep(std::time::Duration::from_millis(1)).await;
     result
 }
