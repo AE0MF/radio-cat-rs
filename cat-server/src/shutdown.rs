@@ -20,9 +20,12 @@
 //! server ends; these are OS threads blocked in `accept`, `recv_from` or a
 //! connection's `read`, which nothing ends from outside. A [`Shutdown`]
 //! does: its listeners look at it every [`POLL`], and [`Shutdown::trigger`]
-//! closes every connection registered with [`Shutdown::watch`], so a thread
-//! blocked reading one returns at once and its client sees the connection
-//! close rather than silence.
+//! shuts down every connection registered with [`Shutdown::watch`], so its
+//! client sees the connection close rather than silence. A thread blocked
+//! reading one returns at once on Linux; Windows does not end a blocked
+//! receive on shutdown, so there it returns when the client closes its end
+//! (which a client seeing the close does). Either way the server's broker
+//! is gone by then, so what it reads reaches nothing.
 //!
 //! Like the rest of these modules it is plain `std` and compiles (and is
 //! tested) on every platform.
@@ -58,7 +61,8 @@ impl Shutdown {
     }
 
     /// End the server: listeners stop at their next look, and every
-    /// connection being watched is closed both ways now.
+    /// connection being watched is shut down both ways now (see the module
+    /// doc for when a thread blocked reading one returns).
     pub fn trigger(&self) {
         let mut open = self.0.open.lock().unwrap_or_else(|e| e.into_inner());
         self.0.set.store(true, Ordering::SeqCst);
@@ -127,7 +131,7 @@ mod tests {
     }
 
     #[test]
-    fn trigger_ends_a_blocked_read_and_the_client_sees_the_close() {
+    fn trigger_closes_a_connection_and_its_reader_ends() {
         let stop = Shutdown::new();
         let (mut client, mut server) = pair();
         let guard = stop.watch(&server).unwrap();
@@ -138,11 +142,9 @@ mod tests {
         });
         thread::sleep(Duration::from_millis(50));
         assert!(!reader.is_finished(), "blocked until the end of the server");
-        let t = Instant::now();
         stop.trigger();
-        let r = reader.join().unwrap();
-        assert!(matches!(r, Ok(0) | Err(_)), "{r:?}");
-        assert!(t.elapsed() < Duration::from_secs(1));
+        assert!(stop.is_set());
+        // The client sees the close at once, not silence.
         client
             .set_read_timeout(Some(Duration::from_secs(3)))
             .unwrap();
@@ -161,7 +163,13 @@ mod tests {
                 "the client waited out its timeout: {e:?}"
             );
         }
-        assert!(stop.is_set());
+        // And the server's reader ends: at once on Linux, on Windows when
+        // the client, having seen the close, closes its end.
+        let t = Instant::now();
+        drop(client);
+        let r = reader.join().unwrap();
+        assert!(matches!(r, Ok(0) | Err(_)), "{r:?}");
+        assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
     }
 
     #[test]
