@@ -599,6 +599,14 @@ impl BrokerHandle {
         }
     }
 
+    /// Resolves once the broker worker has gone (its server stopped):
+    /// every later [`Self::submit`] answers `None`. A connection handler
+    /// waits on this beside its read, so a stopped server closes its
+    /// connections instead of leaving them open and silent.
+    pub async fn closed(&self) {
+        self.sender.closed().await
+    }
+
     /// Submit one raw wire-format request from `client_id` and await the
     /// raw wire-format response bytes.
     ///

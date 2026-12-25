@@ -1190,13 +1190,14 @@ async fn stopped_server_leaves_nothing_talking_to_the_radio() {
             .unwrap()
             .port()
     };
-    let (console, raw) = (free(), free());
+    let (console, raw, rigctl) = (free(), free(), free());
     let line = Arc::new(Line::default());
     let shared = NativeShared::new(&CW_RADIO);
     let stop = crate::StopHandle::default();
     let config = crate::ServerConfig {
         native_port: Some(console),
         raw_tcp_port: Some(raw),
+        rigctl_port: Some(rigctl),
         stop: stop.clone(),
         ..crate::ServerConfig::default()
     };
@@ -1206,6 +1207,58 @@ async fn stopped_server_leaves_nothing_talking_to_the_radio() {
     // wrong in it, it stops the server, so a failure fails, never hangs.
     let (stopped_tx, stopped_rx) = std::sync::mpsc::channel::<()>();
     let polled = Arc::clone(&line);
+
+    // Two more clients, served and then idle across the stop: a raw one
+    // and a rigctl one. Each must see its connection closed by the stop
+    // (end of file, or an error), not silence.
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
+    let idle = |port: u16, hello: Vec<u8>, ready: std::sync::mpsc::Sender<()>| {
+        std::thread::spawn(move || -> Result<(), String> {
+            use std::io::Read;
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let mut conn = loop {
+                if let Ok(c) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+                    break c;
+                }
+                if std::time::Instant::now() > deadline {
+                    let _ = ready.send(());
+                    return Err(format!("port {port} never answered"));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            conn.set_read_timeout(Some(Duration::from_secs(3)))
+                .map_err(|e| e.to_string())?;
+            // Served: an answer comes back.
+            let mut buf = [0u8; 64];
+            let served = conn.write_all(&hello).and_then(|()| conn.read(&mut buf));
+            let _ = ready.send(());
+            if !matches!(served, Ok(n) if n > 0) {
+                return Err(format!("port {port}: not served: {served:?}"));
+            }
+            // Then nothing from this side: the stop has to end it.
+            match conn.read(&mut buf) {
+                Ok(0) => Ok(()),
+                Err(e)
+                    if !matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    Ok(())
+                }
+                Ok(n) => Err(format!("port {port}: {n} unexpected bytes")),
+                Err(e) => Err(format!(
+                    "port {port}: still open and silent after the stop ({e})"
+                )),
+            }
+        })
+    };
+    let idle_raw = idle(
+        raw,
+        [&3u32.to_be_bytes()[..], b"TX;"].concat(),
+        ready_tx.clone(),
+    );
+    let idle_rigctl = idle(rigctl, b"f\n".to_vec(), ready_tx);
     let client = std::thread::spawn(move || {
         struct StopOnExit(crate::StopHandle);
         impl Drop for StopOnExit {
@@ -1244,6 +1297,10 @@ async fn stopped_server_leaves_nothing_talking_to_the_radio() {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+        // The idle clients are served before the stop.
+        for _ in 0..2 {
+            let _ = ready_rx.recv_timeout(Duration::from_secs(5));
+        }
         drop(stopper);
         let _ = stopped_rx.recv();
         let _ = conn.write_all(&frame(b"TX1;"));
@@ -1272,6 +1329,8 @@ async fn stopped_server_leaves_nothing_talking_to_the_radio() {
         Ok("TX0;"),
         "the raw client's exchange before the stop"
     );
+    assert_eq!(idle_raw.join().unwrap(), Ok(()), "an idle raw client");
+    assert_eq!(idle_rigctl.join().unwrap(), Ok(()), "an idle rigctl client");
 
     let log = line.log.lock().unwrap().clone();
     let after: Vec<_> = log

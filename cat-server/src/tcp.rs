@@ -41,6 +41,7 @@
 //! forever.
 
 use std::cell::RefCell;
+use std::future::Future;
 use std::io;
 use std::rc::Rc;
 
@@ -77,7 +78,23 @@ async fn handle_connection(
     let client_id = registry.borrow_mut().register();
 
     loop {
-        match read_frame_or_eof(&mut stream).await {
+        // A stopped server's broker is gone: close the connection rather
+        // than leave it open and silent.
+        let frame = {
+            let mut read = std::pin::pin!(read_frame_or_eof(&mut stream));
+            let mut closed = std::pin::pin!(handle.closed());
+            let next = std::future::poll_fn(|cx| {
+                if closed.as_mut().poll(cx).is_ready() {
+                    return std::task::Poll::Ready(None);
+                }
+                read.as_mut().poll(cx).map(Some)
+            });
+            match next.await {
+                Some(frame) => frame,
+                None => break,
+            }
+        };
+        match frame {
             Ok(Some(payload)) => {
                 let response = match handle.submit(client_id, payload).await {
                     Some(response) => response,

@@ -76,11 +76,21 @@ async fn handle_connection<R, F>(
     R: RigctlRadio,
     F: Fn(BrokerCatSession) -> R,
 {
-    let mut radio = make_radio(BrokerCatSession::new(handle, client_id));
+    let mut radio = make_radio(BrokerCatSession::new(handle.clone(), client_id));
     let mut splitter = LineSplitter::new();
 
     loop {
-        let line = match read_line(&mut stream, &mut splitter).await {
+        // A stopped server's broker is gone: close the connection rather
+        // than leave it open and silent.
+        let read = {
+            let read = std::pin::pin!(read_line(&mut stream, &mut splitter));
+            let closed = std::pin::pin!(handle.closed());
+            match futures::future::select(read, closed).await {
+                futures::future::Either::Left((read, _)) => read,
+                futures::future::Either::Right(_) => break,
+            }
+        };
+        let line = match read {
             Ok(Some(line)) => line,
             Ok(None) | Err(_) => break,
         };

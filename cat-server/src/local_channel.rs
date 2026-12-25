@@ -49,6 +49,8 @@ struct ChannelInner<T> {
     recv_waker: Option<Waker>,
     sender_count: usize,
     receiver_dropped: bool,
+    /// Senders waiting in [`Sender::closed`].
+    closed_wakers: Vec<Waker>,
 }
 
 /// The paired [`Receiver`] is gone; `send` returns the value back to the
@@ -98,6 +100,21 @@ impl<T> Sender<T> {
         }
         Ok(())
     }
+
+    /// Resolves once the [`Receiver`] has been dropped: nothing sent from
+    /// here on will be received.
+    pub async fn closed(&self) {
+        let inner = &self.inner;
+        poll_fn(move |cx| {
+            let mut guard = inner.borrow_mut();
+            if guard.receiver_dropped {
+                return Poll::Ready(());
+            }
+            guard.closed_wakers.push(cx.waker().clone());
+            Poll::Pending
+        })
+        .await
+    }
 }
 
 /// Receiving half of a [`channel`]. Not `Clone` — exactly one task owns
@@ -129,7 +146,14 @@ impl<T> Receiver<T> {
 
 impl<T> Drop for Receiver<T> {
     fn drop(&mut self) {
-        self.inner.borrow_mut().receiver_dropped = true;
+        let wakers = {
+            let mut inner = self.inner.borrow_mut();
+            inner.receiver_dropped = true;
+            std::mem::take(&mut inner.closed_wakers)
+        };
+        for waker in wakers {
+            waker.wake();
+        }
     }
 }
 
@@ -140,6 +164,7 @@ pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
         recv_waker: None,
         sender_count: 1,
         receiver_dropped: false,
+        closed_wakers: Vec::new(),
     }));
     (
         Sender {
@@ -253,6 +278,24 @@ pub fn oneshot<T>() -> (OneshotSender<T>, OneshotReceiver<T>) {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[monoio::test(driver = "legacy", timer_enabled = true)]
+    async fn closed_resolves_when_the_receiver_goes_and_not_before() {
+        let (tx, rx) = channel::<u32>();
+        let waiting = tx.clone();
+        let task = monoio::spawn(async move { waiting.closed().await });
+        // Still open: it waits.
+        monoio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(tx.send(1).is_ok());
+        drop(rx);
+        // Woken by the drop, and a later call resolves at once.
+        monoio::time::timeout(std::time::Duration::from_secs(1), task)
+            .await
+            .expect("woken");
+        monoio::time::timeout(std::time::Duration::from_secs(1), tx.closed())
+            .await
+            .expect("at once");
+    }
 
     #[monoio::test(driver = "legacy")]
     async fn channel_send_then_recv_in_order() {
