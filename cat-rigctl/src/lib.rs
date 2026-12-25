@@ -745,16 +745,19 @@ where
         }
         None => None,
     };
-    if raw_tcp.is_none() && raw_udp.is_none() && rigctl.is_none() {
+    if console.is_none() && raw_tcp.is_none() && raw_udp.is_none() && rigctl.is_none() {
         return Err(io::Error::other(
-            "server mode requires at least one of --raw-tcp-port/--raw-udp-port/--rigctl-port",
+            "server mode requires at least one of --raw-tcp-port/--raw-udp-port/--rigctl-port/--console-port",
         ));
     }
 
-    // The end of this server, for every thread it starts: the broker, the
-    // pump, the listeners and their connections all end on it, and this
-    // function waits for them (but the connections) before it returns, so
-    // nothing it started still talks to the radio afterwards.
+    // The end of this server, in two parts (see `end_server`): `listening`
+    // for the listeners and their connections, ended before the CW settle
+    // so nothing new reaches the radio during it; `stop` for the broker and
+    // the pump (and the stop watcher), ended after it. This function waits
+    // for all of them but the connections before it returns, so nothing it
+    // started still talks to the radio afterwards.
+    let listening = Shutdown::new();
     let stop = Shutdown::new();
     let (worker, handle) = cat_server::build(session, table);
     let broker = {
@@ -779,7 +782,7 @@ where
 
     if let (Some(shared), Some((listener, port))) = (native_shared.clone(), console) {
         let done_tx = done_tx.clone();
-        let stop = stop.clone();
+        let stop = listening.clone();
         listeners.push(thread::spawn(move || {
             let result = cat_native::serve_until(listener, shared, || stop.is_set());
             if let Err(e) = &result {
@@ -794,7 +797,7 @@ where
         let handle = raw_cat_handle(&handle, native_shared.as_ref());
         let registry = Arc::new(Mutex::new(ClientRegistry::new()));
         let done_tx = done_tx.clone();
-        let stop = stop.clone();
+        let stop = listening.clone();
         listeners.push(thread::spawn(move || {
             let result = cat_server::tcp_windows::serve_until(listener, handle, registry, stop);
             if let Err(e) = &result {
@@ -809,7 +812,7 @@ where
         let handle = raw_cat_handle(&handle, native_shared.as_ref());
         let registry = Arc::new(Mutex::new(ClientRegistry::new()));
         let done_tx = done_tx.clone();
-        let stop = stop.clone();
+        let stop = listening.clone();
         listeners.push(thread::spawn(move || {
             let result = cat_server::udp_windows::serve_until(socket, handle, registry, stop);
             if let Err(e) = &result {
@@ -823,7 +826,7 @@ where
         let handle = handle.clone();
         let make_radio = make_radio.clone();
         let done_tx = done_tx.clone();
-        let stop = stop.clone();
+        let stop = listening.clone();
         // No rigctl `T 1` while a console holds the CW arm (ADR 0023
         // decision 8). Not wrapped in `Cached` here, so gated on its own.
         let gate = native_shared.clone();
@@ -874,24 +877,52 @@ where
         .recv()
         .unwrap_or(Err(io::Error::other("all listener threads exited")));
     // The server is ending. Stop any CW send and restore the radio before
-    // returning (ADR 0023); the pump owns its own thread here and keeps
-    // running while this one waits.
-    if let Some(shared) = &cw_shared {
-        shared.settle_cw_blocking(native_bridge::CW_SHUTDOWN_TIMEOUT);
-    }
-    // Then end everything this server started, and wait for it: the
-    // listeners stop accepting and close their connections, the pump stops,
-    // and the broker finishes the job in hand and drops the session.
-    stop.trigger();
+    // returning (ADR 0023): `end_server` does that between closing the
+    // listeners and ending the pump, which the restore goes through.
+    let mut rest = vec![broker, watcher];
+    rest.extend(pump);
+    end_server(
+        &listening,
+        listeners,
+        || {
+            if let Some(shared) = &cw_shared {
+                shared.settle_cw_blocking(native_bridge::CW_SHUTDOWN_TIMEOUT);
+            }
+        },
+        &stop,
+        rest,
+    );
+    result
+}
+
+/// The end of a server whose parts are threads, in the order that matters
+/// (the Linux server keeps the same one):
+///
+/// 1. `listening`: the listeners stop accepting and every connection they
+///    accepted is closed, and the listeners are waited for. Nothing new
+///    reaches the radio from here -- no rigctl `T 1` while the CW is being
+///    settled, say.
+/// 2. `settle`: stop any CW send and restore the radio. The pump still
+///    runs; the restore goes through it.
+/// 3. `stop`: the pump and the broker (which drops the session, closing
+///    the port), and anything else in `rest`, end and are waited for.
+#[cfg(any(target_os = "windows", test))]
+fn end_server(
+    listening: &cat_server::shutdown::Shutdown,
+    listeners: Vec<std::thread::JoinHandle<()>>,
+    settle: impl FnOnce(),
+    stop: &cat_server::shutdown::Shutdown,
+    rest: Vec<std::thread::JoinHandle<()>>,
+) {
+    listening.trigger();
     for listener in listeners {
         let _ = listener.join();
     }
-    if let Some(pump) = pump {
-        let _ = pump.join();
+    settle();
+    stop.trigger();
+    for thread in rest {
+        let _ = thread.join();
     }
-    let _ = broker.join();
-    let _ = watcher.join();
-    result
 }
 
 // Gated to Linux: exercises the `async fn run` implementation via
@@ -1046,5 +1077,74 @@ mod bind_tests {
             ..Default::default()
         };
         assert_eq!(local.listen_addr(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+    }
+}
+
+#[cfg(test)]
+mod end_server_tests {
+    use super::end_server;
+    use cat_server::shutdown::{Shutdown, POLL};
+    use cat_server::tcp_windows::accept_until;
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    /// A connect attempt made while the CW is being settled is refused:
+    /// the listeners are closed before the settle, and the pump and the
+    /// broker (here, a thread on `stop`) end only after it.
+    #[test]
+    fn a_connect_during_the_cw_settle_is_refused() {
+        let (listening, stop) = (Shutdown::new(), Shutdown::new());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepting = {
+            let listening = listening.clone();
+            thread::spawn(move || {
+                let _ = accept_until(&listener, &listening, |_stream, _watched| {});
+            })
+        };
+        TcpStream::connect(addr).expect("accepting before the end");
+        let pump = {
+            let stop = stop.clone();
+            thread::spawn(move || {
+                while !stop.is_set() {
+                    thread::sleep(POLL);
+                }
+            })
+        };
+
+        // On a thread, so a wrong order fails by name instead of hanging.
+        let (seen_tx, seen_rx) = mpsc::channel();
+        let ended = {
+            let (listening, stop) = (listening.clone(), stop.clone());
+            thread::spawn(move || {
+                let during = stop.clone();
+                end_server(
+                    &listening,
+                    vec![accepting],
+                    move || {
+                        let refused = TcpStream::connect(addr).is_err();
+                        let _ = seen_tx.send((refused, during.is_set()));
+                    },
+                    &stop,
+                    vec![pump],
+                );
+            })
+        };
+        let (refused, pump_stopped) = seen_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the settle never ran");
+        assert!(refused, "a client connected during the CW settle");
+        assert!(!pump_stopped, "the pump was stopped before the CW settle");
+        let (done_tx, done_rx) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = ended.join();
+            let _ = done_tx.send(());
+        });
+        done_rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("end_server did not return: a thread it waits on still runs");
+        assert!(stop.is_set());
     }
 }

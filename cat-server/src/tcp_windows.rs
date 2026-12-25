@@ -285,7 +285,8 @@ mod tests {
 
         let t = std::time::Instant::now();
         stop.trigger();
-        server.join().unwrap().expect("serve_until ends with Ok");
+        crate::shutdown::join_within(server, std::time::Duration::from_secs(5), "serve_until")
+            .expect("serve_until ends with Ok");
         assert!(
             t.elapsed() < std::time::Duration::from_secs(1),
             "{:?}",

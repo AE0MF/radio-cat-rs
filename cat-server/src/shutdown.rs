@@ -101,6 +101,26 @@ impl Shutdown {
     }
 }
 
+/// For tests: `thread`'s result, or a panic naming `what` if it has not
+/// ended within `limit` -- so a stop that does not stop fails its test by
+/// name instead of hanging it. The thread is left running on failure.
+#[cfg(test)]
+pub(crate) fn join_within<T: Send + 'static>(
+    thread: std::thread::JoinHandle<T>,
+    limit: Duration,
+    what: &str,
+) -> T {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(thread.join());
+    });
+    match rx.recv_timeout(limit) {
+        Ok(Ok(value)) => value,
+        Ok(Err(panic)) => std::panic::resume_unwind(panic),
+        Err(_) => panic!("{what} did not end within {limit:?}"),
+    }
+}
+
 /// A connection [`Shutdown::watch`] closes at the end of the server; it is
 /// forgotten when this is dropped.
 pub struct Watched {
@@ -167,7 +187,7 @@ mod tests {
         // the client, having seen the close, closes its end.
         let t = Instant::now();
         drop(client);
-        let r = reader.join().unwrap();
+        let r = join_within(reader, Duration::from_secs(5), "the reader");
         assert!(matches!(r, Ok(0) | Err(_)), "{r:?}");
         assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
     }

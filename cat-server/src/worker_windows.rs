@@ -362,7 +362,8 @@ mod tests {
         assert_eq!(answered, Some(b"FA00014250000;".to_vec()));
         let t = std::time::Instant::now();
         stop.store(true, Ordering::SeqCst);
-        worker.join().expect("the worker ends, its session dropped");
+        // The worker ends, its session dropped.
+        crate::shutdown::join_within(worker, std::time::Duration::from_secs(5), "run_until");
         assert!(
             t.elapsed() < std::time::Duration::from_secs(1),
             "{:?}",

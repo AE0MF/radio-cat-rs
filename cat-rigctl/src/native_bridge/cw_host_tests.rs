@@ -1687,3 +1687,73 @@ fn a_stopped_server_leaves_nothing_talking_to_the_radio_on_windows() {
         "the session (the port) outlived the server"
     );
 }
+
+/// A server with only a console port is a server: it runs until stopped,
+/// as on Linux, rather than being refused for having no raw or rigctl
+/// port.
+#[cfg(target_os = "windows")]
+#[test]
+fn a_console_only_server_runs_on_windows() {
+    use cat_framework::{CommandDefinition, CommandTable};
+    use cat_transport_core::test_support::ScriptedCatSession;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Id {}
+    static TABLE: CommandTable<Id> = CommandTable::new(&[] as &[CommandDefinition<Id>]);
+
+    struct Idle;
+    #[async_trait(?Send)]
+    impl NativeRadio for Idle {
+        async fn state(&mut self) -> Option<RadioState> {
+            None
+        }
+        async fn apply(&mut self, _command: &Command) -> Result<(), String> {
+            Err("not in this test".into())
+        }
+    }
+
+    let console = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let stop = crate::StopHandle::default();
+    let config = crate::ServerConfig {
+        native_port: Some(console),
+        stop: stop.clone(),
+        ..crate::ServerConfig::default()
+    };
+    let (ran_tx, ran_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = crate::run_with_native(
+            ScriptedCatSession::new(),
+            &TABLE,
+            config,
+            |_session| Hamlib::default(),
+            |_session| Idle,
+            Some(NativeShared::new(&CW_RADIO)),
+        );
+        let _ = ran_tx.send(result);
+    });
+
+    // Served: a console connects.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let served = loop {
+        if std::net::TcpStream::connect(("127.0.0.1", console)).is_ok() {
+            break true;
+        }
+        if std::time::Instant::now() > deadline {
+            break false;
+        }
+        if let Ok(early) = ran_rx.try_recv() {
+            panic!("the console-only server ended before its stop: {early:?}");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    stop.stop();
+    let result = ran_rx
+        .recv_timeout(Duration::from_secs(30))
+        .expect("run_with_native did not return within 30 s of its stop");
+    assert!(served, "the console port never answered");
+    assert!(result.is_ok(), "{result:?}");
+}
