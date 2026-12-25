@@ -703,9 +703,9 @@ mod tests {
 
     #[test]
     fn identical_is_perfect() {
-        let a = al("CQ DE W1AW", "cq de w1aw");
+        let a = al("CQ DE W1QRA", "cq de w1qra");
         let s = a.score();
-        assert_eq!(s.matches, 10);
+        assert_eq!(s.matches, 11);
         assert_eq!(s.cer(), 0.0);
     }
 
@@ -849,20 +849,20 @@ mod tests {
 
     #[test]
     fn unordered_any_order_is_perfect() {
-        let calls = ["W1AW", "K0ABC", "DL1XYZ"];
-        let a = un(&calls, "dl1xyz  w1aw K0ABC");
+        let calls = ["W1QRA", "K0ABC", "DL1XYZ"];
+        let a = un(&calls, "dl1xyz  w1qra K0ABC");
         let s = a.score();
         assert_eq!(s.cer(), 0.0);
-        assert_eq!(s.expected, 15);
+        assert_eq!(s.expected, 16);
         assert_eq!(a.matched, vec![Some(1), Some(2), Some(0)]);
         assert!(a.extras.is_empty());
     }
 
     #[test]
     fn unordered_typo_missing_and_extra() {
-        let calls = ["W1AW", "K0ABC", "DL1XYZ"];
+        let calls = ["W1QRA", "K0ABC", "DL1XYZ"];
         // K0ABC copied as K0ABD; DL1XYZ missed; N2ZZZ never sent.
-        let a = un(&calls, "N2ZZZ K0ABD W1AW");
+        let a = un(&calls, "N2ZZZ K0ABD W1QRA");
         let s = a.score();
         assert_eq!(s.substitutions, 1);
         assert_eq!(s.deletions, 6);
@@ -878,10 +878,10 @@ mod tests {
     #[test]
     fn unordered_refuses_implausible_pairings() {
         // Nothing alike: a miss plus an extra, not five substitutions.
-        let a = un(&["W1AW"], "K9XYZ");
+        let a = un(&["W1QRA"], "K9XYZ");
         assert_eq!(a.matched, vec![None]);
         let s = a.score();
-        assert_eq!((s.substitutions, s.deletions, s.insertions), (0, 4, 5));
+        assert_eq!((s.substitutions, s.deletions, s.insertions), (0, 5, 5));
         let mut st = CharStats::new();
         st.record_unordered(&a);
         assert!(st.get(c('W')).unwrap().confused_as.is_empty());
@@ -889,12 +889,12 @@ mod tests {
 
     #[test]
     fn unordered_duplicates_and_empties() {
-        let a = un(&["W1AW"], "W1AW W1AW");
+        let a = un(&["W1QRA"], "W1QRA W1QRA");
         let s = a.score();
-        assert_eq!((s.matches, s.insertions), (4, 4));
-        let a = un(&["W1AW", "K1ABC"], "");
-        assert_eq!(a.score().deletions, 9);
-        let a = un(&[], "W1AW");
+        assert_eq!((s.matches, s.insertions), (5, 5));
+        let a = un(&["W1QRA", "K1ABC"], "");
+        assert_eq!(a.score().deletions, 10);
+        let a = un(&[], "W1QRA");
         assert_eq!(a.score().cer(), 1.0);
         assert!(align_unordered(&["W1#W"], "x", &ScoreOptions::default()).is_err());
     }

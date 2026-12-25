@@ -49,7 +49,7 @@
 //!
 //! let script = generate(&ScenarioConfig {
 //!     kind: ScenarioKind::RagChew,
-//!     my_call: Callsign::parse("KF0UWV").unwrap(),
+//!     my_call: Callsign::parse("KF0QRB").unwrap(),
 //!     difficulty: Difficulty::beginner(),
 //!     seed: 7,
 //! }).unwrap();

@@ -478,7 +478,7 @@ mod tests {
     fn cfg(kind: ScenarioKind, seed: u64) -> ScenarioConfig {
         ScenarioConfig {
             kind,
-            my_call: Callsign::parse("KF0UWV").unwrap(),
+            my_call: Callsign::parse("KF0QRB").unwrap(),
             difficulty: Difficulty::advanced(),
             seed,
         }
@@ -537,7 +537,7 @@ mod tests {
                 }
                 for st in &s.stations {
                     assert!(Callsign::parse(st.persona.call.as_str()).is_ok());
-                    assert_ne!(st.persona.call.base(), "KF0UWV");
+                    assert_ne!(st.persona.call.base(), "KF0QRB");
                     if let Some(r) = &st.persona.reference {
                         match kind {
                             ScenarioKind::Pota { .. } => assert!(is_pota_ref(r), "{r}"),
@@ -597,7 +597,7 @@ mod tests {
             assert_eq!(s.signal_for(t).is_some(), matches!(t.from, Party::Them(_)));
         }
         assert!(s.transmissions[0].text.contains("CQ"));
-        assert!(s.transmissions.iter().any(|t| t.text.contains("KF0UWV")));
+        assert!(s.transmissions.iter().any(|t| t.text.contains("KF0QRB")));
     }
 
     #[test]
@@ -690,7 +690,7 @@ mod tests {
             };
             // The DX runs split and, in the end, works you.
             assert!(dx_says("UP"), "{seed}");
-            assert!(dx_says("KF0UWV 5NN"), "{seed}");
+            assert!(dx_says("KF0QRB 5NN"), "{seed}");
             assert!(s
                 .transmissions
                 .iter()
@@ -770,7 +770,7 @@ mod tests {
             ("DL1ABC", Names::German),
             ("UA3ABC", Names::EastSlavic),
             ("LU1ABC", Names::LatAm),
-            ("KF0UWV", Names::Us),
+            ("KF0QRB", Names::Us),
         ] {
             for n in names(call) {
                 assert!(pool.pool().contains(&n.as_str()), "{call}: {n}");

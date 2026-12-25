@@ -25,7 +25,7 @@ use super::{HfBand, ScenarioError};
 use crate::rng::Rng;
 
 /// A syntactically valid amateur callsign, upper case, possibly with a
-/// `/`-separated prefix or suffix (`KF0UWV/P`, `VE3/W1XYZ`).
+/// `/`-separated prefix or suffix (`KF0QRB/P`, `VE3/W1XYZ`).
 ///
 /// With the `serde` feature it serializes as its text, and deserializing
 /// goes through [`Callsign::parse`], so an invalid call cannot be smuggled
@@ -511,18 +511,18 @@ mod tests {
     #[test]
     fn parse_accepts_real_shapes() {
         for c in [
-            "KF0UWV",
-            "w1aw",
+            "KF0QRB",
+            "w1qra",
             "VE3/W1XYZ",
-            "KF0UWV/P",
+            "KF0QRB/P",
             "HB9ABC",
             "9A2AB",
             "N0A",
         ] {
             assert!(Callsign::parse(c).is_ok(), "{c}");
         }
-        assert_eq!(Callsign::parse("kf0uwv").unwrap().as_str(), "KF0UWV");
-        assert_eq!(Callsign::parse("KF0UWV/P").unwrap().base(), "KF0UWV");
+        assert_eq!(Callsign::parse("kf0qrb").unwrap().as_str(), "KF0QRB");
+        assert_eq!(Callsign::parse("KF0QRB/P").unwrap().base(), "KF0QRB");
     }
 
     #[test]
@@ -601,7 +601,7 @@ mod tests {
     #[test]
     fn a_one_call_entity_runs_out_instead_of_spinning() {
         let mut rng = Rng::new(1);
-        let me = Callsign::parse("KF0UWV").unwrap();
+        let me = Callsign::parse("KF0QRB").unwrap();
         let mut make = |_: &mut Rng| "W1AB".to_string();
         let first = fresh_call(&mut rng, &mut make, &me, &[]).unwrap();
         assert!(fresh_call(&mut rng, &mut make, &me, &[first]).is_none());
@@ -634,7 +634,7 @@ mod tests {
 
     #[test]
     fn home_is_inferred_from_prefix() {
-        assert_eq!(h("KF0UWV").unwrap().cq(), 4);
+        assert_eq!(h("KF0QRB").unwrap().cq(), 4);
         assert_eq!(h("W6ABC").unwrap().cq(), 3);
         assert_eq!(name("HB9XYZ"), "SWITZERLAND");
         assert_eq!(name("DL1ABC"), "GERMANY");
@@ -1083,7 +1083,7 @@ mod tests {
         assert_eq!(name("DL1ABC/M"), "GERMANY");
         assert_eq!(name("G4ABC/M"), "ENGLAND");
         assert_eq!(name("M0ABC/P"), "ENGLAND");
-        let me = h("KF0UWV/QRP").unwrap();
+        let me = h("KF0QRB/QRP").unwrap();
         assert_eq!((me.entity.dxcc, me.region.unwrap().digit), (USA, 0));
         assert!(h("DL1ABC/MM").is_none());
         assert!(h("W1ABC/AM").is_none());

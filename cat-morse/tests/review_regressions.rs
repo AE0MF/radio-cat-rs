@@ -350,8 +350,8 @@ fn speeds_below_the_floor_are_rejected() {
 #[test]
 fn callsign_deserializes_through_parse() {
     use cat_morse::Callsign;
-    let ok: Callsign = serde_json::from_str("\"kf0uwv\"").unwrap();
-    assert_eq!(ok.as_str(), "KF0UWV");
+    let ok: Callsign = serde_json::from_str("\"kf0qrb\"").unwrap();
+    assert_eq!(ok.as_str(), "KF0QRB");
     assert!(serde_json::from_str::<Callsign>("\"NOTACALL\"").is_err());
     assert!(serde_json::from_str::<Callsign>("\"K1//AB\"").is_err());
     let back: Callsign = serde_json::from_str(&serde_json::to_string(&ok).unwrap()).unwrap();
@@ -400,7 +400,7 @@ fn fnv(s: &str) -> u64 {
 #[test]
 fn keying_is_pinned_across_platforms() {
     let k = key_text(
-        "CQ DE W1AW",
+        "CQ DE W1QRA",
         Speed::wpm(22.0).unwrap(),
         &Fist::typical(),
         42,
@@ -413,7 +413,7 @@ fn keying_is_pinned_across_platforms() {
 }
 
 const PINNED_KEYING_HEAD: &[u128] = &[169_269_560, 50_109_755, 62_735_823, 50_499_321];
-const PINNED_KEYING_FNV: u64 = 0xcca7_8cdd_f630_a914;
+const PINNED_KEYING_FNV: u64 = 0x5bde_5ae7_5282_2d54;
 
 #[test]
 fn script_is_pinned_across_platforms() {
@@ -421,7 +421,7 @@ fn script_is_pinned_across_platforms() {
     use cat_morse::{generate, Callsign, ScenarioConfig, ScenarioKind};
     let s = generate(&ScenarioConfig {
         kind: ScenarioKind::DxPileup { callers: 4 },
-        my_call: Callsign::parse("KF0UWV").unwrap(),
+        my_call: Callsign::parse("KF0QRB").unwrap(),
         difficulty: Difficulty::advanced(),
         seed: 7,
     })
@@ -456,4 +456,4 @@ fn script_is_pinned_across_platforms() {
 }
 
 const PINNED_FIRST_CALL: &str = "LA8ZUG/P";
-const PINNED_SCRIPT_FNV: u64 = 0x0d0f_f91d_7069_04b6;
+const PINNED_SCRIPT_FNV: u64 = 0x8bde_b571_e1f8_9048;

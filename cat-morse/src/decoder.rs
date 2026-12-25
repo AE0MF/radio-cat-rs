@@ -1129,8 +1129,8 @@ mod tests {
     fn decodes_a_clean_tone() {
         let sr = 8000;
         let cfg = DecoderConfig::new(sr, PitchMode::Fixed(700.0));
-        let text = decode_all(cfg, &tone("CQ TEST DE W1AW", 20.0, sr)).unwrap();
-        assert_eq!(text, "CQ TEST DE W1AW");
+        let text = decode_all(cfg, &tone("CQ TEST DE W1QRA", 20.0, sr)).unwrap();
+        assert_eq!(text, "CQ TEST DE W1QRA");
     }
 
     #[test]

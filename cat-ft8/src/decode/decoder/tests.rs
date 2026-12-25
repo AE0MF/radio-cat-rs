@@ -790,7 +790,7 @@ fn a_search_finds_the_same_wherever_its_scores_are_kept() {
     let mut slot = busy_slot(24);
     add_signal(
         &mut slot,
-        &symbols_of("CQ W1AW FN31"),
+        &symbols_of("CQ W1QRA FN31"),
         3_500.0,
         0.1,
         amplitude_for(-12.0),
@@ -808,7 +808,7 @@ fn a_search_finds_the_same_wherever_its_scores_are_kept() {
         found.sort();
         text.push(found);
     }
-    assert!(text[0].iter().any(|t| t == "CQ W1AW FN31"), "{text:?}");
+    assert!(text[0].iter().any(|t| t == "CQ W1QRA FN31"), "{text:?}");
     assert_eq!(text[0].len(), 4);
     assert_eq!(text[0], text[1]);
     assert_eq!(text[1], text[2]);
