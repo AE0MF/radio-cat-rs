@@ -31,6 +31,8 @@ use cat_native::{serve_until, Command, ConsoleId, RadioHost, RadioState};
 struct Counting {
     attached: AtomicUsize,
     detached: AtomicUsize,
+    /// How long detaching a console takes (a host that holds it up).
+    detach_takes: Duration,
 }
 
 impl RadioHost for Counting {
@@ -47,6 +49,7 @@ impl RadioHost for Counting {
         self.attached.fetch_add(1, Ordering::SeqCst);
     }
     fn console_detached_as(&self, _id: ConsoleId) {
+        std::thread::sleep(self.detach_takes);
         self.detached.fetch_add(1, Ordering::SeqCst);
     }
 }
@@ -86,7 +89,12 @@ fn read_to_close(conn: &mut TcpStream, within: Duration) -> Result<(), String> {
 
 #[test]
 fn a_stop_closes_every_console_and_detaches_it() {
-    let host = Arc::new(Counting::default());
+    // Detaching takes a while, so a server that returned without waiting
+    // for its consoles would be seen to.
+    let host = Arc::new(Counting {
+        detach_takes: Duration::from_millis(300),
+        ..Counting::default()
+    });
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let stopped = Arc::new(AtomicBool::new(false));
@@ -115,6 +123,12 @@ fn a_stop_closes_every_console_and_detaches_it() {
     // Then nothing from them: the stop has to end them.
     stopped.store(true, Ordering::SeqCst);
     assert!(server.join().unwrap().is_ok());
+    // Detached before the server returned, not some time after.
+    assert_eq!(
+        host.detached.load(Ordering::SeqCst),
+        2,
+        "every console detached when serve_until returns"
+    );
     for (i, c) in consoles.iter_mut().enumerate() {
         assert_eq!(
             read_to_close(c, Duration::from_secs(3)),
@@ -126,5 +140,39 @@ fn a_stop_closes_every_console_and_detaches_it() {
         host.detached.load(Ordering::SeqCst) == 2
     });
     // And the port is free again.
+    TcpListener::bind(addr).expect("the port is released");
+}
+
+/// A console thread the host holds up past the wait doesn't hold the stop
+/// up with it: `serve_until` returns after its bounded wait, saying how
+/// many it left behind, with the port released.
+#[test]
+fn a_console_that_will_not_end_is_left_behind_after_a_bounded_wait() {
+    let host = Arc::new(Counting {
+        detach_takes: Duration::from_secs(6),
+        ..Counting::default()
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stopped = Arc::new(AtomicBool::new(false));
+    let server = {
+        let (host, stopped) = (Arc::clone(&host), Arc::clone(&stopped));
+        std::thread::spawn(move || serve_until(listener, host, || stopped.load(Ordering::SeqCst)))
+    };
+    let _console = TcpStream::connect(addr).unwrap();
+    wait_for("the console attached", || host.attached.load(Ordering::SeqCst) == 1);
+
+    let asked = Instant::now();
+    stopped.store(true, Ordering::SeqCst);
+    let result = server.join().unwrap();
+    let took = asked.elapsed();
+    let err = result.expect_err("a console left running is reported");
+    assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "{err}");
+    assert!(err.to_string().starts_with("1 console"), "{err}");
+    assert!(
+        took >= Duration::from_secs(2) && took < Duration::from_secs(4),
+        "waited the bound and no longer: {took:?}"
+    );
+    assert_eq!(host.detached.load(Ordering::SeqCst), 0, "still detaching");
     TcpListener::bind(addr).expect("the port is released");
 }

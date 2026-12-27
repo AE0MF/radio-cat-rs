@@ -265,18 +265,29 @@ const PUMP_INTERVAL: Duration = Duration::from_millis(30);
 pub fn serve<H: RadioHost>(listener: TcpListener, host: Arc<H>) -> std::io::Result<()> {
     loop {
         let (stream, peer) = listener.accept()?;
-        spawn_console(stream, peer, &host, || {});
+        // Never stopped, so never waited for.
+        drop(spawn_console(stream, peer, &host, || {}));
     }
 }
 
 /// How often [`serve_until`] checks whether to stop.
 const STOP_POLL: Duration = Duration::from_millis(50);
 
+/// How long [`serve_until`] waits, after closing its consoles, for their
+/// threads to end. A closed console's thread ends within [`PUMP_INTERVAL`]
+/// unless the host holds it up.
+const CONSOLE_JOIN: Duration = Duration::from_secs(2);
+
 /// [`serve`], until `stopped` returns `true`; then the listener is closed,
 /// every console it accepted is closed (its client sees the connection
-/// end; its thread ends within [`PUMP_INTERVAL`] and detaches it), and
-/// `Ok(())` is returned, so the port can be bound again at once. The
-/// consoles are closed the same way if the listener fails.
+/// end) and its thread is waited for, so each console has been detached
+/// from the host when this returns, and `Ok(())` is returned; the port can
+/// be bound again at once. The consoles are closed the same way if the
+/// listener fails, and that error is returned.
+///
+/// The wait is bounded by [`CONSOLE_JOIN`]: a console thread still running
+/// then is left behind, and an error of kind `TimedOut` saying how many is
+/// returned instead of `Ok(())`. The listener is closed either way.
 ///
 /// The listener is polled (non-blocking, every [`STOP_POLL`]): a blocking
 /// `accept` can't be interrupted from another thread, and a server that
@@ -288,8 +299,32 @@ pub fn serve_until<H: RadioHost>(
 ) -> std::io::Result<()> {
     listener.set_nonblocking(true)?;
     let open = Arc::new(Open::default());
-    // On every way out, the `?`s included.
+    // On every way out, a panic included.
     let _close = CloseOnExit(Arc::clone(&open));
+    let mut consoles = Vec::new();
+    let served = accept_until(&listener, &host, &stopped, &open, &mut consoles);
+    drop(listener);
+    open.close_all();
+    let left = join_within(consoles, CONSOLE_JOIN);
+    match served {
+        Err(e) => Err(e),
+        Ok(()) if left == 0 => Ok(()),
+        Ok(()) => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            format!("{left} console thread(s) still running {CONSOLE_JOIN:?} after they were closed"),
+        )),
+    }
+}
+
+/// The accept loop of [`serve_until`]: each console accepted is recorded
+/// in `open` (to close it) and `consoles` (to wait for it).
+fn accept_until<H: RadioHost>(
+    listener: &TcpListener,
+    host: &Arc<H>,
+    stopped: &impl Fn() -> bool,
+    open: &Arc<Open>,
+    consoles: &mut Vec<std::thread::JoinHandle<()>>,
+) -> std::io::Result<()> {
     while !stopped() {
         match listener.accept() {
             Ok((stream, peer)) => {
@@ -300,8 +335,11 @@ pub fn serve_until<H: RadioHost>(
                     let _ = stream.shutdown(std::net::Shutdown::Both);
                     continue;
                 };
-                let open = Arc::clone(&open);
-                spawn_console(stream, peer, &host, move || open.remove(key));
+                // Forget the threads that have ended, so a long-running
+                // server doesn't keep a handle per console it ever had.
+                consoles.retain(|c| !c.is_finished());
+                let open = Arc::clone(open);
+                consoles.push(spawn_console(stream, peer, host, move || open.remove(key)));
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(STOP_POLL),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
@@ -309,6 +347,26 @@ pub fn serve_until<H: RadioHost>(
         }
     }
     Ok(())
+}
+
+/// Wait up to `limit` for every thread in `threads` to end, joining each
+/// one that does; returns how many were still running at the limit (they
+/// are left to end on their own).
+fn join_within(threads: Vec<std::thread::JoinHandle<()>>, limit: Duration) -> usize {
+    let deadline = Instant::now() + limit;
+    let mut running = threads;
+    loop {
+        let (done, rest): (Vec<_>, Vec<_>) = running.into_iter().partition(|t| t.is_finished());
+        for t in done {
+            // A console that panicked has still ended; its guard has run.
+            let _ = t.join();
+        }
+        running = rest;
+        if running.is_empty() || Instant::now() >= deadline {
+            return running.len();
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// The consoles [`serve_until`] has open, by a key of their own: a second
@@ -358,7 +416,7 @@ fn spawn_console<H: RadioHost>(
     peer: SocketAddr,
     host: &Arc<H>,
     ended: impl FnOnce() + Send + 'static,
-) {
+) -> std::thread::JoinHandle<()> {
     let host = Arc::clone(host);
     let id = ConsoleId::next();
     std::thread::spawn(move || {
@@ -376,7 +434,7 @@ fn spawn_console<H: RadioHost>(
         let _guard = Attached(host.as_ref(), id);
         let _ = serve_one(stream, Arc::clone(&host), id);
         ended();
-    });
+    })
 }
 
 /// Bind and serve. Convenience for the common case.
