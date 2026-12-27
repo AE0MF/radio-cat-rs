@@ -2692,7 +2692,8 @@ async fn a_radio_that_stops_answering_ends_the_read_backs_after_two() {
 /// A server whose radio is already switched off when it is stopped (an
 /// automatic power-off, say) still returns, within the last word's bound:
 /// the PTT off and both read-backs each wait out the broker's request
-/// timeout, and nothing waits longer.
+/// timeout, and nothing waits longer. With no consoles nothing else is in
+/// flight; the case with a console polling is the next test.
 #[cfg(target_os = "linux")]
 #[monoio::test(driver = "legacy", timer_enabled = true)]
 async fn a_server_whose_radio_is_off_stops_within_the_last_words_bound() {
@@ -2736,4 +2737,153 @@ async fn a_server_whose_radio_is_off_stops_within_the_last_words_bound() {
     let off = log.iter().rposition(|c| c == "TX0;").expect("a PTT off was sent");
     assert_eq!(log[off + 1..], ["TX;", "TX;"], "{log:?}");
     assert!(line.dropped.load(Ordering::SeqCst), "the port outlived the server");
+}
+
+/// The same with a console attached and the pump polling the radio, as a
+/// server with consoles runs: the stop first waits out the poll already in
+/// flight, then the PTT off and both read-backs, then the console join.
+/// Four request timeouts and the join; a CW send still being settled
+/// would add up to `CW_SHUTDOWN_TIMEOUT` on top (none here).
+#[cfg(target_os = "linux")]
+#[monoio::test(driver = "legacy", timer_enabled = true)]
+async fn a_polled_server_whose_radio_is_off_stops_within_its_bound() {
+    use last_word::*;
+
+    /// A console radio that polls `TX;` through the broker.
+    struct Poller(cat_server::BrokerCatSession);
+    #[async_trait(?Send)]
+    impl NativeRadio for Poller {
+        async fn state(&mut self) -> Option<RadioState> {
+            let mut reply = Vec::new();
+            cat_transport_core::CatSession::execute(&mut self.0, b"TX;", &mut reply)
+                .await
+                .ok()?;
+            None
+        }
+        async fn apply(&mut self, _command: &Command) -> Result<(), String> {
+            Err("not in this test".into())
+        }
+    }
+
+    let (console, rigctl) = (free_port(), free_port());
+    let line = Arc::new(Line::default());
+    let stop = crate::StopHandle::default();
+    let config = crate::ServerConfig {
+        native_port: Some(console),
+        ..config(rigctl, stop.clone())
+    };
+    // Switched off once the first poll is on its way: a request is in
+    // flight when the stop comes.
+    let asked = Arc::new(std::sync::Mutex::new(None));
+    let stopper = {
+        let (stop, asked, line) = (stop.clone(), Arc::clone(&asked), Arc::clone(&line));
+        std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let console = loop {
+                match std::net::TcpStream::connect(("127.0.0.1", console)) {
+                    Ok(c) => break c,
+                    Err(e) => assert!(std::time::Instant::now() < deadline, "console port: {e}"),
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            {
+                let mut log = line.log.lock().unwrap();
+                log.clear();
+                line.off.store(true, Ordering::SeqCst);
+            }
+            while line.log.lock().unwrap().is_empty() {
+                assert!(std::time::Instant::now() < deadline, "the pump never polled");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // Past the start of the first poll's wait.
+            std::thread::sleep(Duration::from_millis(100));
+            *asked.lock().unwrap() = Some(std::time::Instant::now());
+            stop.stop();
+            console
+        })
+    };
+    let result = crate::run_with_native(
+        Radio(Arc::clone(&line)),
+        &TABLE,
+        config,
+        Talker,
+        Poller,
+        Some(NativeShared::new(&CW_RADIO)),
+    )
+    .await;
+    let returned = std::time::Instant::now();
+    let _console = stopper.join().unwrap();
+    assert!(result.is_ok(), "{result:?}");
+    let took = returned - asked.lock().unwrap().expect("stop asked");
+    // The poll in flight, PTT off, two read-backs; the console join (2 s at
+    // most); a margin.
+    let bound = cat_server::broker::DEFAULT_REQUEST_TIMEOUT * 4 + Duration::from_secs(2 + 2);
+    assert!(took < bound, "the stop took {took:?}, over {bound:?}");
+    let log = line.log.lock().unwrap().clone();
+    let off = log.iter().rposition(|c| c == "TX0;").expect("a PTT off was sent");
+    assert_eq!(log[off + 1..], ["TX;", "TX;"], "{log:?}");
+    assert!(line.dropped.load(Ordering::SeqCst), "the port outlived the server");
+}
+
+/// A server with nothing to serve is refused before it starts anything:
+/// its radio's session is dropped (the port closed) by the time the error
+/// is returned, not held by a broker left running.
+#[cfg(target_os = "linux")]
+#[monoio::test(driver = "legacy", timer_enabled = true)]
+async fn a_server_with_nothing_to_serve_starts_nothing() {
+    use last_word::*;
+    let line = Arc::new(Line::default());
+    let config = crate::ServerConfig {
+        rigctl_port: None,
+        ..config(0, crate::StopHandle::default())
+    };
+    let result = crate::run_with_native(
+        Radio(Arc::clone(&line)),
+        &TABLE,
+        config,
+        Talker,
+        |_session| Idle,
+        None,
+    )
+    .await;
+    assert!(
+        matches!(&result, Err(e) if e.to_string().starts_with("server mode requires")),
+        "{result:?}"
+    );
+    assert!(line.dropped.load(Ordering::SeqCst), "the session outlived the refusal");
+    assert!(line.log.lock().unwrap().is_empty(), "nothing reached the radio");
+}
+
+/// A listener that can't bind (its port taken) fails the server, and the
+/// ports it had already bound are free when the error is returned, on
+/// io_uring too, where closing a socket needs the runtime to turn.
+#[cfg(target_os = "linux")]
+#[monoio::test(driver = "uring", timer_enabled = true)]
+async fn a_bind_failure_releases_the_ports_already_bound_on_io_uring() {
+    use last_word::*;
+    let (raw, rigctl) = (free_port(), free_port());
+    let taken = std::net::TcpListener::bind(("0.0.0.0", rigctl)).unwrap();
+    let line = Arc::new(Line::default());
+    let config = crate::ServerConfig {
+        raw_tcp_port: Some(raw),
+        ..config(rigctl, crate::StopHandle::default())
+    };
+    let result = crate::run_with_native(
+        Radio(Arc::clone(&line)),
+        &TABLE,
+        config,
+        Talker,
+        |_session| Idle,
+        None,
+    )
+    .await;
+    assert!(
+        matches!(&result, Err(e) if e.kind() == std::io::ErrorKind::AddrInUse),
+        "{result:?}"
+    );
+    if let Err(e) = std::net::TcpListener::bind(("0.0.0.0", raw)) {
+        panic!("the raw CAT port is still bound after the failure: {e}");
+    }
+    assert!(line.dropped.load(Ordering::SeqCst), "the session outlived the failure");
+    drop(taken);
 }

@@ -517,8 +517,25 @@ where
     let mut tasks: Vec<futures::future::LocalBoxFuture<'static, io::Result<()>>> = Vec::new();
     let bind = config.listen_addr();
 
+    // Checked before anything is bound or spawned. A server bound only to
+    // `--console-port` is a perfectly ordinary server -- a GUI and nothing
+    // else -- and used to be rejected here as if nothing had been asked
+    // for.
+    if config.raw_tcp_port.is_none()
+        && config.raw_udp_port.is_none()
+        && config.rigctl_port.is_none()
+        && !serving_consoles
+    {
+        return Err(io::Error::other(
+            "server mode requires at least one of --raw-tcp-port/--raw-udp-port/--rigctl-port/--console-port",
+        ));
+    }
+
     if let Some(port) = config.raw_tcp_port {
-        let listener = bind_one_listener((bind, port))?;
+        let listener = match bind_one_listener((bind, port)) {
+            Ok(listener) => listener,
+            Err(e) => return bind_failed((tasks, worker, handle), e).await,
+        };
         info!("Raw CAT TCP listener bound on {bind}:{port}");
         // Silent while a console holds the CW arm (ADR 0023).
         let handle = refusing_keyer_text::<R, W>(
@@ -536,7 +553,10 @@ where
     }
 
     if let Some(port) = config.raw_udp_port {
-        let socket = UdpSocket::bind((bind, port))?;
+        let socket = match UdpSocket::bind((bind, port)) {
+            Ok(socket) => socket,
+            Err(e) => return bind_failed((tasks, worker, handle), e).await,
+        };
         info!("Raw CAT UDP listener bound on {bind}:{port}");
         // Silent while a console holds the CW arm (ADR 0023).
         let handle = refusing_keyer_text::<R, W>(
@@ -554,7 +574,10 @@ where
     }
 
     if let Some(port) = config.rigctl_port {
-        let listener = bind_one_listener((bind, port))?;
+        let listener = match bind_one_listener((bind, port)) {
+            Ok(listener) => listener,
+            Err(e) => return bind_failed((tasks, worker, handle), e).await,
+        };
         info!("Rigctld-compatible TCP listener bound on {bind}:{port} (for WSJT-X)");
         let handle = handle.clone();
         let make_radio = make_radio.clone();
@@ -594,7 +617,10 @@ where
     let mut consoles = None;
     if let Some(shared) = native_shared.clone() {
         let port = config.native_port.expect("shared implies a port");
-        let listener = std::net::TcpListener::bind((bind, port))?;
+        let listener = match std::net::TcpListener::bind((bind, port)) {
+            Ok(listener) => listener,
+            Err(e) => return bind_failed((tasks, worker, handle), e).await,
+        };
         info!("Console protocol listener bound on {bind}:{port}");
         // Polls the stop handle, and the end of this server whichever way
         // it ends, so the port is released and every console closed; the
@@ -637,16 +663,6 @@ where
         ))
     });
     drop(handle);
-
-    // The console listener is a thread, not a task, so it never appears
-    // in `tasks`. A server bound only to `--console-port` is a perfectly
-    // ordinary server -- a GUI and nothing else -- and used to be rejected
-    // here as if nothing had been asked for.
-    if tasks.is_empty() && !serving_consoles {
-        return Err(io::Error::other(
-            "server mode requires at least one of --raw-tcp-port/--raw-udp-port/--rigctl-port/--console-port",
-        ));
-    }
 
     // The stop handle ends the wait below like a listener would, so a
     // stop takes the same restore-and-return path as any other exit.
@@ -715,6 +731,16 @@ where
     }
     monoio::time::sleep(std::time::Duration::from_millis(1)).await;
     result
+}
+
+/// A listener failed to bind: drop what was already bound (and the broker
+/// that was never started) and turn the runtime once, as the normal return
+/// does, so on io_uring their ports are closed when the error is returned.
+#[cfg(target_os = "linux")]
+async fn bind_failed<T>(bound: T, e: io::Error) -> io::Result<()> {
+    drop(bound);
+    monoio::time::sleep(std::time::Duration::from_millis(1)).await;
+    Err(e)
 }
 
 /// Bind a TCP listener that is the only one on its port.
