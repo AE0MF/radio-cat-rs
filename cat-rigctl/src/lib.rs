@@ -493,7 +493,7 @@ where
     use std::rc::Rc;
 
     use cat_server::ClientRegistry;
-    use monoio::net::{udp::UdpSocket, TcpListener};
+    use monoio::net::udp::UdpSocket;
 
     // The broker owns the radio's port. It is spawned only once every
     // listener below is bound, so a bind error returns with the port
@@ -518,7 +518,7 @@ where
     let bind = config.listen_addr();
 
     if let Some(port) = config.raw_tcp_port {
-        let listener = TcpListener::bind((bind, port))?;
+        let listener = bind_one_listener((bind, port))?;
         info!("Raw CAT TCP listener bound on {bind}:{port}");
         // Silent while a console holds the CW arm (ADR 0023).
         let handle = refusing_keyer_text::<R, W>(
@@ -554,7 +554,7 @@ where
     }
 
     if let Some(port) = config.rigctl_port {
-        let listener = TcpListener::bind((bind, port))?;
+        let listener = bind_one_listener((bind, port))?;
         info!("Rigctld-compatible TCP listener bound on {bind}:{port} (for WSJT-X)");
         let handle = handle.clone();
         let make_radio = make_radio.clone();
@@ -715,6 +715,23 @@ where
     }
     monoio::time::sleep(std::time::Duration::from_millis(1)).await;
     result
+}
+
+/// Bind a TCP listener that is the only one on its port.
+///
+/// monoio's `TcpListener::bind` sets `SO_REUSEPORT`, so a second server
+/// on the same port binds too and the kernel shares connections between
+/// the two: a listener left behind by a stopped server would go on taking
+/// some of them. Off here, so such a bind fails instead. `SO_REUSEADDR`
+/// stays on: on Linux it never lets two sockets listen on one port, and it
+/// lets a server started again bind while connections the old one closed
+/// are still in `TIME_WAIT`.
+#[cfg(target_os = "linux")]
+fn bind_one_listener(addr: (std::net::IpAddr, u16)) -> io::Result<monoio::net::TcpListener> {
+    let opts = monoio::net::ListenerOpts::new()
+        .reuse_port(false)
+        .reuse_addr(true);
+    monoio::net::TcpListener::bind_with_config(addr, &opts)
 }
 
 /// The client id of a server's own last unkey: one below the pump's.

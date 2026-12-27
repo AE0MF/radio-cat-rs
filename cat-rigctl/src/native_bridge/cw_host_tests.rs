@@ -1085,6 +1085,149 @@ async fn stopped_server_releases_its_ports() {
     }
 }
 
+/// A server stopped and started again on the same ports, five times: each
+/// time every port answers, each port has exactly one listener (a second
+/// bind on it fails, even one that asks for `SO_REUSEPORT`), and the
+/// connections the stop closed do not keep the next start from binding.
+#[cfg(target_os = "linux")]
+#[monoio::test(driver = "legacy", timer_enabled = true)]
+async fn a_server_restarted_on_the_same_ports_has_one_listener_each_time() {
+    server_restarted_on_the_same_ports().await;
+}
+
+#[cfg(target_os = "linux")]
+#[monoio::test(driver = "uring", timer_enabled = true)]
+async fn a_server_restarted_on_the_same_ports_has_one_listener_each_time_on_io_uring() {
+    server_restarted_on_the_same_ports().await;
+}
+
+#[cfg(target_os = "linux")]
+async fn server_restarted_on_the_same_ports() {
+    use std::cell::RefCell;
+    use std::io::Read;
+    use std::rc::Rc;
+
+    use cat_framework::{CommandDefinition, CommandForm, CommandOperation, CommandTable};
+    use cat_transport_core::test_support::ScriptedCatSession;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Id {
+        Frequency,
+    }
+    static DEFINITIONS: &[CommandDefinition<Id>] = &[CommandDefinition {
+        id: Id::Frequency,
+        code: "FA",
+        name: "Frequency",
+        description: "Test frequency",
+        query_forms: &[CommandForm::fixed(CommandOperation::Query, 0)],
+        set_forms: &[CommandForm::fixed(CommandOperation::Set, 9)],
+        action_forms: &[],
+        response_forms: &[],
+        readable: true,
+        writable: true,
+    }];
+    static TABLE: CommandTable<Id> = CommandTable::new(DEFINITIONS);
+
+    let free = || {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    };
+    let ports = [free(), free(), free()];
+    let [console, raw, rigctl] = ports;
+
+    for round in 1..=5 {
+        let shared = NativeShared::new(&CW_RADIO);
+        let stop = crate::StopHandle::default();
+        let config = crate::ServerConfig {
+            native_port: Some(console),
+            raw_tcp_port: Some(raw),
+            rigctl_port: Some(rigctl),
+            stop: stop.clone(),
+            ..crate::ServerConfig::default()
+        };
+
+        // A client on every port (they answer), then a second bind on each
+        // from this runtime, then the stop; the client keeps its
+        // connections until the server has closed them, so the server's
+        // side of each is what lingers in TIME_WAIT.
+        let connected = Arc::new(AtomicBool::new(false));
+        let probed = Arc::new(AtomicBool::new(false));
+        let client = {
+            let (connected, probed) = (Arc::clone(&connected), Arc::clone(&probed));
+            std::thread::spawn(move || {
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                let mut conns = Vec::new();
+                for port in ports {
+                    loop {
+                        match std::net::TcpStream::connect(("127.0.0.1", port)) {
+                            Ok(conn) => break conns.push(conn),
+                            Err(e) => assert!(
+                                std::time::Instant::now() < deadline,
+                                "round {round}: port {port} never answered: {e}"
+                            ),
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                }
+                connected.store(true, Ordering::SeqCst);
+                while !probed.load(Ordering::SeqCst) {
+                    assert!(std::time::Instant::now() < deadline, "round {round}: never probed");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                stop.stop();
+                for mut conn in conns {
+                    conn.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                    let mut buf = [0u8; 256];
+                    while matches!(conn.read(&mut buf), Ok(n) if n > 0) {}
+                }
+            })
+        };
+        let second_binds = Rc::new(RefCell::new(Vec::new()));
+        let prober = {
+            let second_binds = Rc::clone(&second_binds);
+            let connected = Arc::clone(&connected);
+            monoio::spawn(async move {
+                // Gives up with the client, so a server that never came up
+                // fails the round below instead of hanging it.
+                let deadline = std::time::Instant::now() + Duration::from_secs(6);
+                while !connected.load(Ordering::SeqCst) {
+                    if std::time::Instant::now() > deadline {
+                        return;
+                    }
+                    monoio::time::sleep(Duration::from_millis(10)).await;
+                }
+                for port in ports {
+                    // monoio's plain bind asks for SO_REUSEPORT: it binds
+                    // beside any listener that allowed it too.
+                    let bound = monoio::net::TcpListener::bind(("0.0.0.0", port)).is_ok();
+                    second_binds.borrow_mut().push((port, bound));
+                }
+                probed.store(true, Ordering::SeqCst);
+            })
+        };
+
+        let result = crate::run_with_native(
+            ScriptedCatSession::new(),
+            &TABLE,
+            config,
+            |_session| Hamlib::default(),
+            move |_session| Fake::new(true),
+            Some(Arc::clone(&shared)),
+        )
+        .await;
+        assert!(result.is_ok(), "round {round}: {result:?}");
+        prober.await;
+        client.join().unwrap();
+        for (port, bound) in second_binds.borrow().iter() {
+            assert!(!bound, "round {round}: a second listener bound port {port}");
+        }
+        assert_eq!(second_binds.borrow().len(), 3, "round {round}");
+    }
+}
+
 /// Nothing a server started reaches the radio after it stops: not its
 /// console poll, and not a raw CAT connection still open across the stop
 /// (which can write: `TX1;` here). Its session -- the port -- is dropped
@@ -1840,6 +1983,9 @@ mod last_word {
         /// After its first PTT off the radio stops answering reads.
         pub mute_after_off: AtomicBool,
         pub off_seen: AtomicBool,
+        /// Switched off: nothing is ever answered, every request waits
+        /// until whoever sent it gives up.
+        pub off: AtomicBool,
     }
     pub(super) struct Radio(pub Arc<Line>);
     impl Drop for Radio {
@@ -1857,6 +2003,9 @@ mod last_word {
         ) -> Result<ResponseDisposition, Self::Error> {
             let text = String::from_utf8_lossy(request).into_owned();
             self.0.log.lock().unwrap().push(text.clone());
+            if self.0.off.load(Ordering::SeqCst) {
+                return futures::future::pending().await;
+            }
             match text.as_str() {
                 "TX1;" => self.0.keyed.store(true, Ordering::SeqCst),
                 "TX0;" => {
@@ -2538,4 +2687,53 @@ async fn a_radio_that_stops_answering_ends_the_read_backs_after_two() {
         ["TX;", "TX;"],
         "read-backs after the PTT off: {log:?}"
     );
+}
+
+/// A server whose radio is already switched off when it is stopped (an
+/// automatic power-off, say) still returns, within the last word's bound:
+/// the PTT off and both read-backs each wait out the broker's request
+/// timeout, and nothing waits longer.
+#[cfg(target_os = "linux")]
+#[monoio::test(driver = "legacy", timer_enabled = true)]
+async fn a_server_whose_radio_is_off_stops_within_the_last_words_bound() {
+    use last_word::*;
+    let (port, line, stop) = (
+        free_port(),
+        Arc::new(Line::default()),
+        crate::StopHandle::default(),
+    );
+    line.off.store(true, Ordering::SeqCst);
+    let asked = Arc::new(std::sync::Mutex::new(None));
+    let stopper = {
+        let (stop, asked) = (stop.clone(), Arc::clone(&asked));
+        std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+                assert!(std::time::Instant::now() < deadline, "rigctl port never answered");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            *asked.lock().unwrap() = Some(std::time::Instant::now());
+            stop.stop();
+        })
+    };
+    let result = crate::run_with_native(
+        Radio(Arc::clone(&line)),
+        &TABLE,
+        config(port, stop),
+        Talker,
+        |_session| Idle,
+        None,
+    )
+    .await;
+    let returned = std::time::Instant::now();
+    stopper.join().unwrap();
+    assert!(result.is_ok(), "{result:?}");
+    let took = returned - asked.lock().unwrap().expect("stop asked");
+    // PTT off and two read-backs, each a full request timeout.
+    let bound = cat_server::broker::DEFAULT_REQUEST_TIMEOUT * 3 + Duration::from_secs(2);
+    assert!(took < bound, "the stop took {took:?}, over {bound:?}");
+    let log = line.log.lock().unwrap().clone();
+    let off = log.iter().rposition(|c| c == "TX0;").expect("a PTT off was sent");
+    assert_eq!(log[off + 1..], ["TX;", "TX;"], "{log:?}");
+    assert!(line.dropped.load(Ordering::SeqCst), "the port outlived the server");
 }
