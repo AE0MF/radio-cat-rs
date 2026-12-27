@@ -630,6 +630,49 @@ fn rigctl_cannot_key_the_radio_while_a_console_holds_the_cw_arm() {
 }
 
 #[test]
+fn rigctl_cannot_key_the_radio_once_the_server_is_stopping() {
+    let (asked, ended) = (crate::StopHandle::default(), crate::StopHandle::default());
+    let mut gate =
+        PttGate::without_consoles(Hamlib::default()).refusing_once([asked.clone(), ended.clone()]);
+    assert!(block_on(gate.transmit()).is_ok(), "serving: as usual");
+    assert_eq!(gate.inner().keyed, 1);
+
+    asked.stop();
+    assert!(block_on(gate.transmit()).is_err(), "once a stop is asked for");
+    assert_eq!(gate.inner().keyed, 1, "the radio never heard it");
+    // PTT off still goes through.
+    assert!(block_on(gate.receive()).is_ok());
+
+    // Either handle is enough.
+    let other = crate::StopHandle::default();
+    let mut gate = PttGate::without_consoles(Hamlib::default()).refusing_once([asked_not(), other.clone()]);
+    other.stop();
+    assert!(block_on(gate.transmit()).is_err(), "once the server ends");
+    assert_eq!(gate.inner().keyed, 0);
+    drop(ended);
+}
+
+/// A stop handle nobody stops.
+fn asked_not() -> crate::StopHandle {
+    crate::StopHandle::default()
+}
+
+#[test]
+fn a_stop_with_a_last_word_timeout_stops_and_keeps_the_timeout() {
+    let stop = crate::StopHandle::default();
+    assert!(!stop.is_stopped());
+    stop.stop_with_last_word_timeout(Duration::from_millis(500));
+    assert!(stop.is_stopped());
+    assert_eq!(stop.last_word_timeout(), Some(Duration::from_millis(500)));
+    let plain = crate::StopHandle::default();
+    plain.stop();
+    assert_eq!(plain.last_word_timeout(), None, "a plain stop keeps the default");
+    let zero = crate::StopHandle::default();
+    zero.stop_with_last_word_timeout(Duration::ZERO);
+    assert_eq!(zero.last_word_timeout(), Some(Duration::from_millis(1)), "never 0 (the default)");
+}
+
+#[test]
 fn the_gate_passes_everything_else_through() {
     let rig = Rig::new(&CW_RADIO, true);
     let mut gate = PttGate::new(Hamlib::default(), Arc::clone(&rig.shared));
@@ -2152,14 +2195,26 @@ mod last_word {
         line: Arc<Line>,
         stop: crate::StopHandle,
     ) -> std::thread::JoinHandle<Result<(), String>> {
+        key_then(port, line, move || stop.stop())
+    }
+
+    /// [`key_then_stop`], ending with `then` (which stops the server) in
+    /// place of a plain stop.
+    pub(super) fn key_then(
+        port: u16,
+        line: Arc<Line>,
+        then: impl FnOnce() + Send + 'static,
+    ) -> std::thread::JoinHandle<Result<(), String>> {
         std::thread::spawn(move || {
-            struct StopOnExit(crate::StopHandle);
-            impl Drop for StopOnExit {
+            struct StopOnExit<T: FnOnce()>(Option<T>);
+            impl<T: FnOnce()> Drop for StopOnExit<T> {
                 fn drop(&mut self) {
-                    self.0.stop();
+                    if let Some(then) = self.0.take() {
+                        then();
+                    }
                 }
             }
-            let _stopper = StopOnExit(stop);
+            let _stopper = StopOnExit(Some(then));
             let deadline = Instant::now() + Duration::from_secs(5);
             let mut conn = loop {
                 if let Ok(c) = std::net::TcpStream::connect(("127.0.0.1", port)) {
@@ -2886,4 +2941,168 @@ async fn a_bind_failure_releases_the_ports_already_bound_on_io_uring() {
     }
     assert!(line.dropped.load(Ordering::SeqCst), "the session outlived the failure");
     drop(taken);
+}
+
+/// Raw CAT and rigctl connections still open when a stop is asked for can't
+/// key the radio while the server ends: the frames are refused (or the
+/// connection is already closed), and the radio never sees them.
+#[cfg(target_os = "linux")]
+#[monoio::test(driver = "legacy", timer_enabled = true)]
+async fn open_connections_cannot_key_the_radio_once_a_stop_is_asked_for() {
+    use last_word::*;
+    use std::io::{Read, Write};
+    let (raw, rigctl, line, stop) = (
+        free_port(),
+        free_port(),
+        Arc::new(Line::default()),
+        crate::StopHandle::default(),
+    );
+    let config = crate::ServerConfig {
+        raw_tcp_port: Some(raw),
+        ..config(rigctl, stop.clone())
+    };
+    let client = {
+        let (stop, line) = (stop.clone(), Arc::clone(&line));
+        std::thread::spawn(move || {
+            // Stopped on every way out, so a failure here fails the test
+            // instead of leaving the server waiting.
+            struct StopOnExit(crate::StopHandle);
+            impl Drop for StopOnExit {
+                fn drop(&mut self) {
+                    self.0.stop();
+                }
+            }
+            let _stopper = StopOnExit(stop.clone());
+            let connect = |port: u16| {
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                loop {
+                    match std::net::TcpStream::connect(("127.0.0.1", port)) {
+                        Ok(c) => break c,
+                        Err(e) => assert!(std::time::Instant::now() < deadline, "port {port}: {e}"),
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            };
+            let (mut raw_conn, mut rig_conn) = (connect(raw), connect(rigctl));
+            for c in [&raw_conn, &rig_conn] {
+                c.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            }
+            // Raw CAT frames go with their length in front.
+            let framed = |frame: &[u8]| {
+                let len = u32::try_from(frame.len()).unwrap();
+                [&len.to_be_bytes()[..], frame].concat()
+            };
+            // Both reach the radio while the server serves.
+            let mut buf = [0u8; 128];
+            raw_conn.write_all(&framed(b"TX;")).unwrap();
+            let n = raw_conn.read(&mut buf).unwrap();
+            assert!(buf[..n].ends_with(b"TX0;"), "raw CAT before the stop: {:?}", &buf[..n]);
+            rig_conn.write_all(b"t\n").unwrap();
+            let n = rig_conn.read(&mut buf).unwrap();
+            assert!(n > 0, "rigctl before the stop");
+            line.log.lock().unwrap().clear();
+
+            // Then the stop, and straight away a key-down on each.
+            stop.stop();
+            let _ = raw_conn.write_all(&framed(b"TX1;"));
+            let _ = rig_conn.write_all(b"T 1\n");
+            for c in [&mut raw_conn, &mut rig_conn] {
+                let _ = c.read(&mut buf);
+            }
+        })
+    };
+    let result = crate::run_with_native(
+        Radio(Arc::clone(&line)),
+        &TABLE,
+        config,
+        Talker,
+        |_session| Idle,
+        None,
+    )
+    .await;
+    let client = client.join();
+    assert!(result.is_ok(), "{result:?}");
+    client.expect("the client");
+    let log = line.log.lock().unwrap().clone();
+    assert!(
+        !log.iter().any(|c| c == "TX1;"),
+        "a connection open across the stop keyed the radio: {log:?}"
+    );
+}
+
+/// The bounded last word: with the radio switched off, PTT off and both
+/// read-backs each wait 0.5 s, not a request timeout.
+#[cfg(target_os = "linux")]
+#[monoio::test(driver = "legacy", timer_enabled = true)]
+async fn a_stop_with_a_short_last_word_ends_quickly_on_a_radio_that_is_off() {
+    use last_word::*;
+    let (port, line, stop) = (
+        free_port(),
+        Arc::new(Line::default()),
+        crate::StopHandle::default(),
+    );
+    line.off.store(true, Ordering::SeqCst);
+    let asked = Arc::new(std::sync::Mutex::new(None));
+    let stopper = {
+        let (stop, asked) = (stop.clone(), Arc::clone(&asked));
+        std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+                assert!(std::time::Instant::now() < deadline, "rigctl port never answered");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            *asked.lock().unwrap() = Some(std::time::Instant::now());
+            stop.stop_with_last_word_timeout(Duration::from_millis(500));
+        })
+    };
+    let result = crate::run_with_native(
+        Radio(Arc::clone(&line)),
+        &TABLE,
+        config(port, stop),
+        Talker,
+        |_session| Idle,
+        None,
+    )
+    .await;
+    let returned = std::time::Instant::now();
+    stopper.join().unwrap();
+    assert!(result.is_ok(), "{result:?}");
+    let took = returned - asked.lock().unwrap().expect("stop asked");
+    assert!(took < Duration::from_secs(2), "the stop took {took:?}");
+    let log = line.log.lock().unwrap().clone();
+    let off = log.iter().rposition(|c| c == "TX0;").expect("a PTT off was sent");
+    assert_eq!(log[off + 1..], ["TX;", "TX;"], "both read-backs still tried: {log:?}");
+}
+
+/// The bounded last word keeps its check: a radio that answers, and still
+/// reads as transmitting after the PTT off, is sent PTT off again.
+#[cfg(target_os = "linux")]
+#[monoio::test(driver = "legacy", timer_enabled = true)]
+async fn a_short_last_word_still_unkeys_a_radio_that_stays_keyed() {
+    use last_word::*;
+    let (port, line, stop) = (
+        free_port(),
+        Arc::new(Line::default()),
+        crate::StopHandle::default(),
+    );
+    line.ignore_offs.store(1, Ordering::SeqCst);
+    let short = {
+        let stop = stop.clone();
+        move || stop.stop_with_last_word_timeout(Duration::from_millis(500))
+    };
+    let client = key_then(port, Arc::clone(&line), short);
+    let result = crate::run_with_native(
+        Radio(Arc::clone(&line)),
+        &TABLE,
+        config(port, stop),
+        Talker,
+        |_session| Idle,
+        None,
+    )
+    .await;
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(client.join().unwrap(), Ok(()), "the client");
+    let log = line.log.lock().unwrap().clone();
+    assert!(!line.keyed.load(Ordering::SeqCst), "left transmitting: {log:?}");
+    assert_eq!(log.iter().filter(|c| *c == "TX0;").count(), 2, "{log:?}");
 }

@@ -319,14 +319,38 @@ pub fn raw_cat_handle(
         Some(shared) => {
             let shared = Arc::clone(shared);
             handle.gated(Arc::new(move || {
-                shared.cw_blocks_external_ptt().then(|| {
-                    "raw CAT is refused while a console holds the CW transmit arm".to_string()
-                })
+                shared
+                    .cw_blocks_external_ptt()
+                    .then(|| RAW_CAT_CW_REFUSAL.to_string())
             }))
         }
         None => handle.clone(),
     }
 }
+
+/// [`raw_cat_handle`], also refused from the moment `stop` is stopped: a
+/// raw connection still open while the server ends (settling CW, unkeying
+/// the radio) can't key it in the meantime. Every frame is refused then,
+/// not only the ones that would key: which those are is the radio's own
+/// language.
+#[cfg(target_os = "linux")]
+fn raw_cat_handle_until_stopped(
+    handle: &cat_server::BrokerHandle,
+    cw: Option<&Arc<native_bridge::NativeShared>>,
+    stop: &StopHandle,
+) -> cat_server::BrokerHandle {
+    let (cw, stop) = (cw.cloned(), stop.clone());
+    handle.gated(Arc::new(move || {
+        if stop.is_stopped() {
+            return Some("raw CAT is refused: the server is stopping".to_string());
+        }
+        cw.as_ref()
+            .and_then(|shared| shared.cw_blocks_external_ptt().then(|| RAW_CAT_CW_REFUSAL.to_string()))
+    }))
+}
+
+/// Why [`raw_cat_handle`] refuses a frame.
+const RAW_CAT_CW_REFUSAL: &str = "raw CAT is refused while a console holds the CW transmit arm";
 
 /// `Some(reason)` if `frame` loads text into the radio's own keyer: a
 /// `KY` command with anything after it, anywhere in the frame (one frame
@@ -384,7 +408,15 @@ fn filters_keyer_text<R: RigctlRadio, W: CatWireFormat>(allowed: bool) -> bool {
 /// console thread, a test. Clone it freely; every clone stops the same
 /// server.
 #[derive(Debug, Clone, Default)]
-pub struct StopHandle(Arc<std::sync::atomic::AtomicBool>);
+pub struct StopHandle(Arc<StopState>);
+
+#[derive(Debug, Default)]
+struct StopState {
+    stopped: std::sync::atomic::AtomicBool,
+    /// The last word's per-exchange timeout in milliseconds; 0 for the
+    /// broker's own request timeout.
+    last_word_timeout_ms: std::sync::atomic::AtomicU64,
+}
 
 /// How often a running server checks its [`StopHandle`].
 const STOP_POLL: std::time::Duration = std::time::Duration::from_millis(100);
@@ -394,12 +426,66 @@ impl StopHandle {
     /// settles CW (bounded by `native_bridge::CW_SHUTDOWN_TIMEOUT`) and
     /// returns `Ok(())`.
     pub fn stop(&self) {
-        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.0
+            .stopped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// [`Self::stop`], with each exchange of the server's last word on the
+    /// radio (PTT off and its read-backs) bounded by `timeout` instead of
+    /// the broker's request timeout.
+    ///
+    /// For a caller that has just switched the radio off: a radio that no
+    /// longer answers then costs three of `timeout` instead of three
+    /// request timeouts. The last word keeps its shape: a radio that does
+    /// answer, and still reads as transmitting, is sent PTT off again. A
+    /// request already in flight when the stop comes still runs to the
+    /// broker's own timeout.
+    pub fn stop_with_last_word_timeout(&self, timeout: std::time::Duration) {
+        let ms = u64::try_from(timeout.as_millis())
+            .unwrap_or(u64::MAX)
+            .max(1);
+        self.0
+            .last_word_timeout_ms
+            .store(ms, std::sync::atomic::Ordering::SeqCst);
+        self.stop();
     }
 
     pub fn is_stopped(&self) -> bool {
-        self.0.load(std::sync::atomic::Ordering::SeqCst)
+        self.0.stopped.load(std::sync::atomic::Ordering::SeqCst)
     }
+
+    /// The timeout [`Self::stop_with_last_word_timeout`] set, if it was used.
+    fn last_word_timeout(&self) -> Option<std::time::Duration> {
+        match self
+            .0
+            .last_word_timeout_ms
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            0 => None,
+            ms => Some(std::time::Duration::from_millis(ms)),
+        }
+    }
+}
+
+/// The broker the server's last word runs on: the caller's last-word
+/// timeout if it set one ([`StopHandle::stop_with_last_word_timeout`]),
+/// else the broker's default.
+fn last_word_broker<C, S, W>(
+    session: S,
+    table: &'static CommandTable<C, W>,
+    stop: &StopHandle,
+) -> (cat_server::BrokerWorker<C, S, W>, cat_server::BrokerHandle)
+where
+    C: CommandId,
+    S: CatSession,
+    S::Error: std::error::Error + 'static,
+    W: CatWireFormat + Default + Clone,
+{
+    let timeout = stop
+        .last_word_timeout()
+        .unwrap_or(cat_server::broker::DEFAULT_REQUEST_TIMEOUT);
+    cat_server::build_with_timeout(session, table, timeout)
 }
 
 /// How often the state pump reads the radio while a console is watching.
@@ -516,6 +602,9 @@ where
     // outlive the return and keep its listener open.)
     let mut tasks: Vec<futures::future::LocalBoxFuture<'static, io::Result<()>>> = Vec::new();
     let bind = config.listen_addr();
+    // From the moment a stop is asked for, connections still open may not
+    // key the radio.
+    let stopping = config.stop.clone();
 
     // Checked before anything is bound or spawned. A server bound only to
     // `--console-port` is a perfectly ordinary server -- a GUI and nothing
@@ -539,7 +628,7 @@ where
         info!("Raw CAT TCP listener bound on {bind}:{port}");
         // Silent while a console holds the CW arm (ADR 0023).
         let handle = refusing_keyer_text::<R, W>(
-            raw_cat_handle(&handle, native_shared.as_ref()),
+            raw_cat_handle_until_stopped(&handle, native_shared.as_ref(), &stopping),
             config.allow_raw_keyer_text,
         );
         let registry = Rc::new(RefCell::new(ClientRegistry::new()));
@@ -560,7 +649,7 @@ where
         info!("Raw CAT UDP listener bound on {bind}:{port}");
         // Silent while a console holds the CW arm (ADR 0023).
         let handle = refusing_keyer_text::<R, W>(
-            raw_cat_handle(&handle, native_shared.as_ref()),
+            raw_cat_handle_until_stopped(&handle, native_shared.as_ref(), &stopping),
             config.allow_raw_keyer_text,
         );
         let registry = Rc::new(RefCell::new(ClientRegistry::new()));
@@ -586,6 +675,9 @@ where
         // Only when a cache exists to read: a server bound for rigctl
         // alone has nothing polling, and must go to the radio.
         let cache = native_shared.clone();
+        // And no `T 1` once the server is ending, from a connection still
+        // open across the stop.
+        let stopping = stopping.clone();
         tasks.push(Box::pin(async move {
             let result = match cache {
                 Some(shared) => {
@@ -593,13 +685,20 @@ where
                     // CW arm (ADR 0023 decision 8).
                     let make = move |session| {
                         crate::cached::Cached::new(
-                            crate::ptt_gate::PttGate::new(make_radio(session), Arc::clone(&shared)),
+                            crate::ptt_gate::PttGate::new(make_radio(session), Arc::clone(&shared))
+                                .refusing_once([stopping.clone()]),
                             Arc::clone(&shared),
                         )
                     };
                     rigctl::serve(listener, handle, make).await
                 }
-                None => rigctl::serve(listener, handle, make_radio).await,
+                None => {
+                    let make = move |session| {
+                        crate::ptt_gate::PttGate::without_consoles(make_radio(session))
+                            .refusing_once([stopping.clone()])
+                    };
+                    rigctl::serve(listener, handle, make).await
+                }
             };
             if let Err(e) = &result {
                 error!("Rigctld-compatible TCP listener on {bind}:{port} failed: {e}");
@@ -715,7 +814,7 @@ where
     // before the session is dropped and the port closed.
     let session = broker.await;
     {
-        let (worker, handle) = cat_server::build(session, table);
+        let (worker, handle) = last_word_broker(session, table, &config.stop);
         let last = monoio::spawn(worker.run());
         let mut radio = make_radio(BrokerCatSession::new(handle, last_word()));
         unkey_last(&mut radio, monoio::time::sleep).await;
@@ -1125,7 +1224,7 @@ where
     // Linux server): the last word on the radio is this server's PTT off,
     // on a broker nobody else holds, before the session is dropped.
     if let Ok(session) = broker.join() {
-        let (worker, handle) = cat_server::build(session, table);
+        let (worker, handle) = last_word_broker(session, table, &config.stop);
         let last = thread::spawn(move || worker.run());
         let mut radio = make_radio(BrokerCatSession::new(handle, last_word()));
         cat_server::block_on::block_on(unkey_last(

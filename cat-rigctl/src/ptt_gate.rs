@@ -37,12 +37,37 @@ use crate::RigctlRadio;
 /// A rigctl radio that cannot be keyed while CW is armed.
 pub struct PttGate<R: RigctlRadio> {
     inner: R,
-    shared: Arc<NativeShared>,
+    /// Refuses while a console holds the CW arm; `None` with no consoles.
+    shared: Option<Arc<NativeShared>>,
+    /// Refuses once any of these is stopped.
+    stops: Vec<crate::StopHandle>,
 }
 
 impl<R: RigctlRadio> PttGate<R> {
     pub fn new(inner: R, shared: Arc<NativeShared>) -> Self {
-        Self { inner, shared }
+        Self {
+            inner,
+            shared: Some(shared),
+            stops: Vec::new(),
+        }
+    }
+
+    /// A gate for a server with no consoles: it refuses only what
+    /// [`Self::refusing_once`] adds.
+    pub fn without_consoles(inner: R) -> Self {
+        Self {
+            inner,
+            shared: None,
+            stops: Vec::new(),
+        }
+    }
+
+    /// Also refuse `T 1` once any of `stops` is stopped: a server that is
+    /// ending lets no connection still open key the radio. PTT off is
+    /// never refused.
+    pub fn refusing_once(mut self, stops: impl IntoIterator<Item = crate::StopHandle>) -> Self {
+        self.stops.extend(stops);
+        self
     }
 
     /// The wrapped radio.
@@ -57,9 +82,15 @@ impl<R: RigctlRadio> RigctlRadio for PttGate<R> {
     type Error = R::Error;
 
     async fn transmit(&mut self) -> Result<(), Self::Error> {
-        if self.shared.cw_blocks_external_ptt() {
-            tracing::warn!("rigctl T 1 refused: a console holds the CW transmit arm");
+        if self.stops.iter().any(crate::StopHandle::is_stopped) {
+            tracing::warn!("rigctl T 1 refused: the server is stopping");
             return Err(R::unsupported());
+        }
+        if let Some(shared) = &self.shared {
+            if shared.cw_blocks_external_ptt() {
+                tracing::warn!("rigctl T 1 refused: a console holds the CW transmit arm");
+                return Err(R::unsupported());
+            }
         }
         self.inner.transmit().await
     }
